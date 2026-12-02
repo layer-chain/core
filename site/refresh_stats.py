@@ -39,7 +39,7 @@ out = {
     "heartbeat_ttl": store.get("heartbeat_ttl", "30s"),
     "uptime_s": d.get("uptime_s", 0),
     "note": "控制面尚未对公网暴露；本文件为定时采集的快照，不是实时数据。"
-            "layer_ms 与 RTT 门限为配置/手算值，M0 实测后替换。",
+            "RTT 门限为配置值；α/β 跨主机实测值见 DESIGN.md §10，本快照仅反映控制面注册态。",
 }
 
 STATS.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

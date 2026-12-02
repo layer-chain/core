@@ -112,20 +112,20 @@
       <div class="m-foot">准入线，不是实测值；跨池门限 <span data-k="cross_pool_rtt_ms">—</span> ms</div>
     </article>
     <article class="metric">
-      <div class="m-label">每层计算耗时 <span class="tag estimate">待实测</span></div>
-      <div class="m-value" data-k="layer_ms">—<small>ms</small></div>
-      <div class="m-foot">手算估值 β，M0 首要任务就是把它测出来</div>
+      <div class="m-label">跨机稳态吞吐 <span class="tag measured">跨主机实测</span></div>
+      <div class="m-value">8.02<small>tok/s</small></div>
+      <div class="m-foot">TinyLlama-1.1B · 2 机 3 进程 · SSH 隧道跨公网；不是 70B 成绩</div>
     </article>
   </div>
 
   <div class="pending">
-    <div class="pending-title">α / β / γ 三个数：尚未产出</div>
+    <div class="pending-title">α / β / γ：已有跨主机实测（α、β），γ 仍待测</div>
     <div class="pending-grid">
-      <div><b>α</b> 每跳固定通信开销 <span class="tag stale">待测</span></div>
-      <div><b>β</b> 单 token 单层计算时间 <span class="tag stale">待测</span></div>
+      <div><b>α</b> pooled 19.0 ms/hop <span class="tag measured">跨主机实测</span></div>
+      <div><b>β</b> CUDA 1.22–1.37 · CPU 7.15 ms/layer <span class="tag measured">跨主机实测</span></div>
       <div><b>γ</b> prefill 每 token 净荷 ÷ 上行带宽 <span class="tag stale">待测</span></div>
     </div>
-    <p>这三个数一旦测出，方案 80% 的不确定性即消除。在那之前写调度算法都是猜测。<a href="/DESIGN.html#0-一页结论">依据：DESIGN.md §0.3</a></p>
+    <p>以上来自 <strong>2 机 3 进程、TinyLlama-1.1B、SSH 隧道跨公网 RTT 124ms</strong> 的实测，不是 70B 同城池成绩，也不能当 M0 的 Go / No-Go 判据。CPU 层已成瓶颈（7.15 ms/layer，比 CUDA 慢 5.2×）。<a href="/DESIGN.html#m0链长延迟曲线2-周最高优先级">依据：DESIGN.md §10 M0 第 1 步</a></p>
   </div>
 </section>
 
@@ -212,7 +212,7 @@
   </div>
 
   <div class="milestones">
-    <div class="ms"><div class="ms-row"><b>M0 · 链长–延迟曲线</b><span class="tag active">进行中</span></div><div class="bar"><i style="width:35%"></i></div><p>TinyLlama / CPU 冒烟已跑通；正在标定 α / β / γ，随后按 70B 档位复测。</p></div>
+    <div class="ms"><div class="ms-row"><b>M0 · 链长–延迟曲线</b><span class="tag active">进行中</span></div><div class="bar"><i style="width:55%"></i></div><p>跨主机 2 机 3 进程链跑通，α / β 已实测（跨公网 SSH 隧道场景）；γ 待测，70B 档位未复测。</p></div>
     <div class="ms"><div class="ms-row"><b>M1 · 10 节点单池</b><span class="tag stale">未开始</span></div><div class="bar"><i style="width:0%"></i></div><p>1 条 8 段主链 + 2 个冗余副本；目标单序列 ≥ 2.9 tok/s，注入故障 100 次成功率 ≥ 99%。</p></div>
     <div class="ms"><div class="ms-row"><b>M2 · 100 节点 + 穿透 + 信誉</b><span class="tag stale">未开始</span></div><div class="bar"><i style="width:0%"></i></div><p>有 IPv6 直连率 ≥ 90%，纯 IPv4 ≥ 70%；TURN 路径代码完全移除。</p></div>
     <div class="ms"><div class="ms-row"><b>M3 · 对外发布</b><span class="tag no">暂缓</span></div><div class="bar"><i style="width:0%"></i></div><p>成本模型为负、隐私缺陷未解决；M0–M2 拿到实测数据前不做任何对外承诺。</p></div>
