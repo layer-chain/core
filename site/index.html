@@ -18,6 +18,7 @@
     <a href="#repro">复现</a>
     <a href="#road">进度</a>
     <a href="/DESIGN.html">DESIGN.md <span class="ext">↗</span></a>
+    <a href="https://github.com/layer-chain/core" target="_blank" rel="noopener noreferrer">GitHub <span class="ext">↗</span></a>
   </nav>
   <span class="top-status"><i class="dot amber"></i> 实验进行中 · 无可用服务</span>
 </header>
@@ -36,7 +37,7 @@
       <a class="btn" href="/DESIGN.html">读 DESIGN.md <span class="ext">↗</span></a>
       <a class="btn ghost" href="#repro">自己复现 <span>↓</span></a>
     </div>
-    <p class="hero-note">目前没有安装命令、没有在线服务、没有代币。M3 对外发布处于暂缓状态。</p>
+    <p class="hero-note">目前没有安装命令、没有在线服务、没有代币。M3 对外发布处于暂缓状态。<br>代码与文档已在 <a href="https://github.com/layer-chain/core" target="_blank" rel="noopener noreferrer">github.com/layer-chain/core</a> 开源（Apache-2.0）。</p>
   </div>
 
   <div class="hero-figure">
@@ -188,10 +189,10 @@
   </div>
 
   <div class="steps">
-    <article class="step"><span class="step-n">01</span><h3>读设计</h3><p>先看结论与放弃条件，再决定值不值得动手。</p><code>ai.wgaat.com/DESIGN.html</code></article>
+    <article class="step"><span class="step-n">01</span><h3>读设计</h3><p>先看结论与放弃条件，再决定值不值得动手。</p><code>github.com/layer-chain/core</code></article>
     <article class="step"><span class="step-n">02</span><h3>准备环境</h3><p>4 台机器；显存 ≥ 20GB；上行 ≥ 5Mbps；IPv6 或锥形 NAT；同城 RTT ≤ 15ms。</p><code>§6.3 准入条件</code></article>
     <article class="step"><span class="step-n">03</span><h3>跑标定</h3><p>链长 n ∈ {1,2,3,4}，prompt ∈ {128,1024,2048}，NTP 对齐后采集逐跳打点。</p><code>bench_pipeline.py · 附录 B</code></article>
-    <article class="step"><span class="step-n">04</span><h3>提交结果</h3><p>把 CSV 与残差报告提交上来。不一致的数据比漂亮的曲线更有价值。</p><code>results/{chain_len}_{rtt_class}.csv</code></article>
+    <article class="step"><span class="step-n">04</span><h3>提交结果</h3><p>把 CSV 与残差发到仓库 Discussions 或提 PR。不一致的数据比漂亮的曲线更有价值。</p><code>github.com/layer-chain/core/discussions</code></article>
   </div>
 
   <div class="faq">
@@ -247,7 +248,7 @@
 </main>
 
 <footer>
-  <div class="foot-main">本项目完全开源，无代币，无融资，纯技术探索。<span class="dim">仓库地址待公开。</span></div>
+  <div class="foot-main">本项目完全开源，无代币，无融资，纯技术探索。<span class="dim">仓库：</span><a href="https://github.com/layer-chain/core" target="_blank" rel="noopener noreferrer">github.com/layer-chain/core</a> <span class="dim">·</span> <a href="https://github.com/layer-chain/core/discussions" target="_blank" rel="noopener noreferrer">讨论区 ↗</a></div>
   <div class="foot-sub">
     <span>已知风险直链：</span>
     <a href="/DESIGN.html#91-控制面l2">成本为负 §9.3</a>
