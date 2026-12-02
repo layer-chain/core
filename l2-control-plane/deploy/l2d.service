@@ -1,0 +1,34 @@
+[Unit]
+Description=L2 Control Plane (P2P LLM inference routing)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=l2d
+Group=l2d
+ExecStart=/opt/l2d/l2d -listen 127.0.0.1:9080 -state /var/lib/l2d/state.json
+Restart=on-failure
+RestartSec=3s
+
+# 资源硬约束：这台机器还跑着充电桩测试平台（MySQL/EMQX/Redis/kcx）。
+# 即使本进程内存泄漏，cgroup 也只会杀它自己，不会让 OOM killer 去挑 MySQL。
+# 依据 DESIGN.md 10 节 M1/M2 阶段的内存预算。
+MemoryMax=256M
+MemoryHigh=200M
+CPUQuota=150%
+
+# 权限收敛
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/l2d
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=l2d
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+{
+  "captured_at": "2026-12-03T00:51:46+08:00",
+  "source": "101.34.68.22:9080/healthz (SSH 只读采集)",
+  "live": false,
+  "status": "ok",
+  "nodes_total": 0,
+  "nodes_ready": 0,
+  "nodes_unready": 0,
+  "chains_tracked": 0,
+  "same_pool_rtt_ms": 15,
+  "cross_pool_rtt_ms": 60,
+  "layer_ms": 1.7,
+  "nshards": 8,
+  "heartbeat_ttl": "30s",
+  "uptime_s": 2429,
+  "note": "控制面尚未对公网暴露；本文件为定时采集的快照，不是实时数据。layer_ms 与 RTT 门限为配置/手算值，M0 实测后替换。"
+}

@@ -1,0 +1,12 @@
+# 本地工作区记忆（含服务器 IP、部署细节，不公开）
+.workbuddy/
+
+# 编译产物
+l2-control-plane/dist/
+**/__pycache__/
+*.pyc
+
+# 运行产物与临时文件
+m0-pipeline/logs/
+m0-pipeline/.pids
+*.bak

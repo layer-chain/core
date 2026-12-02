@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DESIGN.md · P2P LLM</title><link rel="stylesheet" href="/styles.css"><style>body{line-height:1.7}.doc{max-width:980px;margin:0 auto;padding:40px 28px 80px}.doc h1{font-size:30px;margin-top:36px}.doc h2{font-size:21px;margin-top:32px;padding-top:20px;border-top:1px solid var(--line2)}.doc h3{font-size:16px;margin-top:24px}.doc pre{background:var(--panel2);border:1px solid var(--line);padding:14px;overflow-x:auto;font-family:var(--mono);font-size:12px;border-radius:3px}.doc table{font-size:12px;margin:14px 0}.doc blockquote{border-left:2px solid var(--accent);margin:14px 0;padding:6px 16px;background:var(--panel);color:#aab6bd}.doc code{font-family:var(--mono)}.doc hr{border:0;border-top:1px solid var(--line)}</style></head><body><main class="doc"><p><a href="/">← 返回实验主页</a></p><h1 id="p2p-分布式大模型推理落地技术方案评审稿">P2P 分布式大模型推理：落地技术方案（评审稿）</h1>
+<table><thead><tr><th>项</th><th>内容</th></tr></thead><tbody>
+<tr><td>文档版本</td><td>v0.1（评审稿）</td></tr>
+<tr><td>日期</td><td>2026-12-02</td></tr>
+<tr><td>状态</td><td>待评审。第 5 章数字为手算估值，M0 阶段须以实测替换</td></tr>
+<tr><td>适用范围</td><td>异构、无公网 IP、消费级网络环境下的跨节点大模型推理</td></tr>
+<tr><td>关联目录</td><td><code>docs/p2p-llm/</code>（与仓库其他项目无耦合）</td></tr>
+</tbody></table>
+<hr>
+<span id="0"></span><h2 id="0-一页结论">0. 一页结论</h2>
+<h3 id="01-可行性判定">0.1 可行性判定</h3>
+<table><thead><tr><th>命题</th><th>判定</th><th>依据</th></tr></thead><tbody>
+<tr><td>技术上能跑通</td><td>成立</td><td>Petals 已证明异构公网可做流水线并行推理</td></tr>
+<tr><td>能聚合出"更强的算力"</td><td><strong>不成立</strong></td><td>流水线并行分摊显存，不叠加算力；见 5.3</td></tr>
+<tr><td>大规模后吞吐线性增长</td><td><strong>不成立</strong></td><td>吞吐受链长与并发槽位约束，不是节点数 × 单机吞吐；见 5.4</td></tr>
+<tr><td>10 万节点协同推理同一请求</td><td><strong>不成立</strong></td><td>模型层数（80 层）是流水线深度物理上限；见 4.1</td></tr>
+<tr><td>延迟可接受</td><td><strong>不成立（交互式）</strong></td><td>跨公网 70B 链约为 1 token/s，TTFT 数十秒级；见 5.5</td></tr>
+<tr><td>经济性优于调用 API</td><td><strong>不成立</strong></td><td>单位 token 成本高于商业 API 一个数量级；见 9.3</td></tr>
+<tr><td>隐私价值成立</td><td><strong>不成立</strong></td><td>流水线节点的输入是可反演的 hidden states；见 8.4</td></tr>
+<tr><td>抗审查 / 离线 / 教学价值成立</td><td>成立</td><td>不依赖中心化 API，可断网自组织</td></tr>
+</tbody></table>
+<h3 id="02-结论句">0.2 结论句</h3>
+<blockquote>该方案的技术核心（流水线并行 + 控制面/数据面分离）是正确的。但它不是"算力叠加"，而是"显存分摊 + 延迟放大"。在消费级公网条件下，它能让 70B 模型<strong>跑得起来</strong>，代价是单序列速度退化到约 1 token/s。因此它只适用于<strong>非交互、可批处理、且对模型能力有硬需求</strong>的场景。任何"用户在网页里聊天获得秒级响应"的产品假设都必须放弃。</blockquote>
+<h3 id="03-必须先测出来的三个数m0-门槛">0.3 必须先测出来的三个数（M0 门槛）</h3>
+<ol><li><strong>α</strong>：每跳固定通信开销（毫秒），决定链长上限。</li><li><strong>β</strong>：单 token 单层计算时间（毫秒），决定模型档位。</li><li><strong>γ</strong>：prefill 的每 token 净荷字节数 ÷ 实际上行带宽，决定最长 prompt。</li></ol>
+<p>这三个数一旦测出，本方案 80% 的不确定性即消除。在此之前编写任何调度算法都是猜测。</p>
+<p><strong>实测结果（M0 第 0 步，本机 3 分片，RTX 3060 12GB / fp16 / loopback）</strong>：</p>
+<table><thead><tr><th>参数</th><th>实测值</th><th>组成</th></tr></thead><tbody>
+<tr><td>α</td><td><strong>2.37 ms/hop</strong>（p90 18.3）</td><td>纯 loopback RTT 0.54 ms + <strong>框架开销 1.83 ms（77%）</strong></td></tr>
+<tr><td>β</td><td><strong>1.694 ms/layer</strong></td><td>TinyLlama 8 层段中位值；kernel-launch-bound，非 memory-bound</td></tr>
+<tr><td>γ</td><td><strong>4.19 MB/hop @ 1024 tok</strong>（= 4 KB/token/hop）</td><td>与 <code>L·H·2B</code> 公式吻合；loopback 有效吞吐 ≈ 676 MB/s</td></tr>
+</tbody></table>
+<p>三个数里最有价值的一条是 α 的构成：<strong>loopback 上 77% 的"通信开销"不是网络，是 Python + HTTP + JSON</strong>。这说明在网络本来就快的场景（同城、机房内），序列化方式才是瓶颈；而在公网 RTT ≥ 15 ms 时它将退到 10% 以下，不值得优化。详见 5.7。</p>
+<hr>
+<span id="1"></span><h2 id="1-目标与非目标">1. 目标与非目标</h2>
+<h3 id="11-目标">1.1 目标</h3>
+<ul><li>G1 在无公网 IP 的异构消费级设备上，组织起能承载 70B 级 dense 模型的推理链。</li><li>G2 节点掉线不导致请求失败（可重放，不需要精确恢复中间态）。</li><li>G3 用户端安装步骤 ≤ 3 步，失败时可自诊断。</li><li>G4 控制面在单台 2C4G 云服务器上支撑 1000 节点心跳与路由。</li></ul>
+<h3 id="12-非目标明确不做避免范围蔓延">1.2 非目标（明确不做，避免范围蔓延）</h3>
+<ul><li>N1 不做交互式低延迟服务（目标延迟 ≥ 300 ms/token 即视为达标）。</li><li>N2 不做跨节点训练或微调（训练侧的分片语义完全不同）。</li><li>N3 不支持 MoE 模型（原因见 4.2）。</li><li>N4 不做 TURN 中继降级（原因见 6.4）。</li><li>N5 不做去中心化治理 / 代币激励（在成本模型为负时无意义）。</li></ul>
+<hr>
+<span id="2"></span><h2 id="2-对初版构想的修正清单">2. 对初版构想的修正清单</h2>
+<p>评审会必须先对齐以下 6 点，否则会在错误前提上做设计。</p>
+<table><thead><tr><th>#</th><th>初版表述</th><th>修正</th><th>影响</th></tr></thead><tbody>
+<tr><td>C1</td><td>"如 DeepSeek-70B"</td><td>DeepSeek 是 MoE（V2 236B/21B 激活，V3 671B/37B 激活），不存在 70B 版本。70B dense 指的是 Llama-3-70B / Qwen2.5-72B</td><td>模型选型、切分策略全部改变</td></tr>
+<tr><td>C2</td><td>"1000 × 70 tokens/s = 70000 tokens/s"</td><td>70 tokens/s 是 7B 模型的单机指标，不能作为 70B 流水线分片的单位产能。流水线单序列速度由最慢跳决定</td><td>容量规划失效，需按第 5 章重算</td></tr>
+<tr><td>C3</td><td>"10 万 × 12GB = 1.2PB 聚合显存"</td><td>70B fp16 仅需 141 GB 权重，8-10 个节点即可承载。聚合显存不是有效指标</td><td>规模叙事失去技术依据</td></tr>
+<tr><td>C4</td><td>"容错 = 移除故障节点，路由到备用节点"</td><td>中间激活不落盘，故障后必须<strong>从头重放</strong>整个前缀</td><td>重试成本、超时预算需重新设计</td></tr>
+<tr><td>C5</td><td>"STUN/TURN/WebRTC"</td><td>TURN 中继在 10 万节点规模下流量成本不可承受（见 6.4），必须改为"打洞失败即不可加入"</td><td>网络层政策收紧，接入成功率成为核心指标</td></tr>
+<tr><td>C6</td><td>"隐私是核心价值"</td><td>流水线节点收到 hidden states，可被模型反演攻击还原输入。无 TEE 时隐私不成立</td><td>产品定位必须调整</td></tr>
+</tbody></table>
+<hr>
+<span id="3"></span><h2 id="3-架构">3. 架构</h2>
+<h3 id="31-分层模型">3.1 分层模型</h3>
+<p>放弃"全体节点组成一条超长流水线"的想象，改为三层：链在内、池在中、控制在外。</p>
+<pre><code>                    ┌──────────────────────────────────────┐
+   L2 控制面        │  Registry / Metadata / Router / Auth  │   无数据面流量
+   （云服务器）      │  单机 2C4G，可水平扩展               │
+                    └───────────────┬──────────────────────┘
+                                    │ 信令（HTTP/gRPC，KB 级）
+        ┌───────────────────────────┼───────────────────────────┐
+        │                           │                           │
+   ┌────▼─────┐                ┌────▼─────┐                ┌────▼─────┐
+   │ L1 池 A  │                │ L1 池 B  │                │ L1 池 C  │
+   │ 同城/同 ISP│               │ 同城/同 ISP│               │ 同城/同 ISP│
+   │ RTT&lt;15ms │                │ RTT&lt;15ms │                │ RTT&lt;30ms │
+   │ ┌──────┐ │                │ ┌──────┐ │                │ ┌──────┐ │
+   │ │L0 链  │ │                │ │L0 链  │ │                │ │L0 链  │ │
+   │ │n≤8 节点│ │               │ │n≤8 节点│ │               │ │n≤8 节点│ │
+   │ └──────┘ │                │ └──────┘ │                │ └──────┘ │
+   └──────────┘                └──────────┘                └──────────┘</code></pre>
+<p><strong>关键量</strong>：一条链的长度 <code>n ≤ 8</code>（第 5.5 节给出理由），一个池含 2-4 条链（互为备份/提升并发），L1 池按地理与运营商聚类。规模增长体现为<strong>池数量增长</strong>，而非单链变长。</p>
+<h3 id="32-组件与职责边界">3.2 组件与职责边界</h3>
+<table><thead><tr><th>组件</th><th>部署位置</th><th>职责</th><th>明确不做的</th></tr></thead><tbody>
+<tr><td><code>registry</code></td><td>L2</td><td>节点注册、硬件画像、心跳、存活判定</td><td>不转发激活值</td></tr>
+<tr><td><code>meta</code></td><td>L2</td><td>模型分片元数据、版本、校验和</td><td>不存权重</td></tr>
+<tr><td><code>router</code></td><td>L2</td><td>依 RTT 矩阵 + 负载选链、返回链路顺序</td><td>不参与执行</td></tr>
+<tr><td><code>coordinator</code></td><td>L1（池内首领）</td><td>链组建、链路健康、重放决策</td><td>不做跨池调度</td></tr>
+<tr><td><code>worker</code></td><td>L1（各节点）</td><td>托管 block 范围、执行前向、维持 KV</td><td>不决定路由</td></tr>
+<tr><td><code>gateway</code></td><td>边缘</td><td>OpenAI 兼容 API，转成链式请求</td><td>无状态</td></tr>
+</tbody></table>
+<p>职责边界的设计原则：<strong>L2 上任何代码路径都不得触碰张量</strong>。这样 2C4G 的机器在 10 万节点时也只需扩到 4 台。</p>
+<p><strong>关于外部 API 兜底插槽的架构约束（初期不实现）</strong>：</p>
+<p>为防止未来引入外部 API 兜底时污染 P2P 链路的观测数据，必须在 Gateway 层建立强制隔离机制：</p>
+<ol><li>初期只允许在 <code>gateway</code> 配置结构中预留字段，绝对不在代码逻辑中实现降级调用。</li><li>未来若实现，降级响应必须在 HTTP Header 中强制携带 <code>X-Inference-Backend: fallback</code>。</li><li>监控指标（Metrics）必须将 <code>backend: p2p</code> 与 <code>backend: fallback</code> 的吞吐、延迟、成功率完全隔离，严禁混算。</li></ol>
+<h3 id="33-控制面接口草案">3.3 控制面接口草案</h3>
+<pre><code>POST /v1/nodes             注册，返回 node_id + 探测任务列表
+POST /v1/nodes/{id}/beat  心跳，携带 {util, free_vram, rtt_samples[], kv_slots}
+GET  /v1/pools            按客户端 IP 段返回候选池（同城优先）
+POST /v1/route             入参 {model, prompt_tokens, max_new_tokens}
+                           出参 {chain:[node_id...], timeout_ms, token_budget}
+POST /v1/report            链执行结果回报（成功/失败/慢跳），用于信誉更新</code></pre>
+<p><code>/v1/route</code> 必须是无状态纯函数：<code>(request, node_state_snapshot) -&gt; chain</code>。所有状态在 registry，便于水平扩展与新实例冷启动。</p>
+<hr>
+<span id="4"></span><h2 id="4-模型切分策略">4. 模型切分策略</h2>
+<h3 id="41-为什么链长必须--8">4.1 为什么链长必须 ≤ 8</h3>
+<p>流水线深度受三重约束：</p>
+<ol><li><strong>层数上限</strong>：70B 模型 80 层，理论上限 80 段。</li><li><strong>填充比</strong>：每段至少 8 层才有足够计算量掩盖序列化开销。80/8 = 10 段，取 8 段留裕量。</li><li><strong>通信占比</strong>：见 5.5，n 从 4 增至 8 时，通信占比从 51% 升至 65%，收益快速衰减。n=8 以上每增加一跳，速度提升不足以抵消故障率上升。</li></ol>
+<p><strong>结论：分片粒度定为每节点 8-11 层（80 层 / 8 节点 = 10 层/节点）。</strong></p>
+<h3 id="42-为什么排除-moe">4.2 为什么排除 MoE</h3>
+<p>MoE 每层的 token→专家分配是<strong>数据相关</strong>的。切分后每层都需要一次 all-to-all，且目标不可预知，无法在路由阶段预先规划链路。公网 RTT 下 all-to-all 的代价是灾难性的。</p>
+<p>此外 MoE 的"激活参数少、总参数大"特性反而使分片更尴尬：总参数 671B 需要 1.3 TB 显存（远超 8 个消费级节点），而激活参数 37B 又让单机承载成为可能——即"要么一台机器就够，要么根本不够"，P2P 切分的甜点区被跳过。</p>
+<p><strong>结论：仅支持 dense 模型。支持清单见附录 C。</strong></p>
+<h3 id="43-分片元数据-schema">4.3 分片元数据 Schema</h3>
+<pre><code>model:
+  id: meta-llama/Llama-3-70B
+  revision: &lt;sha&gt;
+  dtype: float16
+  num_layers: 80
+  hidden: 8192
+  weights_bytes: 141_000_000_000
+  sha256: &lt;校验和&gt;
+shards:
+  - { index: 0, layers: [0, 9],   params: 8557M, prefix_norm: true }
+  - { index: 1, layers: [10, 19], params: 8557M }
+  - index: 7
+    layers: [70, 79]
+    suffix_lm_head: true      # 仅末段持有 lm_head，采样也在此完成
+replicas:
+  per_shard: 2                # 最低冗余，保障单点掉线可切换</code></pre>
+<hr>
+<span id="5"></span><h2 id="5-性能模型本文档核心">5. 性能模型（本文档核心）</h2>
+<h3 id="51-显存预算">5.1 显存预算</h3>
+<p>设每层参数量 <code>p</code>，则每层权重 <code>2p</code> 字节（fp16）。</p>
+<pre><code>Llama-3-70B 单层参数：
+  attn  q 8192×8192 + o 8192×8192 + k 8192×1024 + v 8192×1024 = 151.0 M
+  mlp   gate 8192×28672 + up 8192×28672 + down 28672×8192     = 704.6 M
+  合计 ≈ 855.7 M  →  fp16 权重 1.71 GB/层</code></pre>
+<p>单节点 10 层：</p>
+<table><thead><tr><th>项</th><th>计算</th><th>结果</th></tr></thead><tbody>
+<tr><td>权重</td><td>10 × 1.71 GB</td><td>17.1 GB</td></tr>
+<tr><td>激活/临时</td><td>保守</td><td>1.5 GB</td></tr>
+<tr><td>KV cache（每序列）</td><td>2 × 8 kv_head × 128 × 2B × 10 层 × 2048 tok</td><td>80 MB</td></tr>
+<tr><td>可用余量（24GB 卡）</td><td>24 − 18.6</td><td>5.4 GB</td></tr>
+<tr><td><strong>并发槽位 B</strong></td><td>5.4 GB / 80 MB，留 30% 裕量</td><td><strong>≈ 48</strong></td></tr>
+</tbody></table>
+<p><strong>这是本方案最重要的一个数字</strong>：70B 模型只需 <strong>8 台 24GB 显卡</strong>，每台承载 10 层。10 万节点在这个维度上冗余 12500 倍。</p>
+<h3 id="52-单-token-延迟公式">5.2 单 token 延迟公式</h3>
+<p>Petals 式链式推理，每生成一个 token 需要一次"下行前向 + 上行回传"，共 <code>2(n-1)</code> 次跨节点单向传输：</p>
+<pre><code>T_token(n) ≈ Σc_i + 2(n-1)·(r + δ)</code></pre>
+<p>其中 <code>c_i</code> 为第 i 段计算时间，<code>r</code> 为相邻节点 RTT（单向按 r 计，含 TCP 拥塞窗口恢复），<code>δ</code> 为每跳固定框架开销（请求序列化、HTTP 栈、进程调度），<strong>与物理距离无关</strong>。M0 实测 loopback 上 δ ≈ 1.83 ms，r ≈ 0.54 ms——即 δ 是 r 的 3.4 倍。</p>
+<p>把 δ 单独拆出来是本轮实测的结构性收获：初版公式把它混在 <code>r</code> 里，会让人误以为"RTT 越小则通信开销可无限趋近于零"，而实际上存在一个不可压缩的下限。这个下限决定了同城部署（RTT≤15ms）时链长的经济边界。</p>
+<blockquote>说明：<code>2(n-1)</code> 而非 <code>(n-1)</code>。末段采样出 token 后，新 token 必须回到链首才能启动下一轮。若采用"环形 all-reduce"变体可降为 <code>n</code>，但实现复杂度显著上升，本方案 v0.1 采用 2×(n-1) 保守值。</blockquote>
+<p><strong>TTFT（首 token 延迟）</strong>还需加上 prefill：</p>
+<pre><code>TTFT ≈ prefill_comm + Σ(prefix 前向) 
+prefill_comm ≈ (n-1) · L · H · 2 / BW_up</code></pre>
+<p><code>L</code> 为 prompt token 数，<code>H = 8192</code> hidden，2 为 fp16 字节。</p>
+<h3 id="53-为什么不是算力叠加">5.3 为什么不是"算力叠加"</h3>
+<p>设单节点算力 <code>F</code>、单机跑完整 70B 的显存需求 141 GB。两种组织方式对比（8 台 4090）：</p>
+<table><thead><tr><th>方式</th><th>承载模型</th><th>单序列延迟</th><th>稳态吞吐（B=48）</th></tr></thead><tbody>
+<tr><td>8 台独立，各跑 8B</td><td>8B</td><td>~20 ms/token</td><td>8 × 约 50 = <strong>400 token/s</strong></td></tr>
+<tr><td>8 台串成链，跑 70B</td><td>70B</td><td>~550 ms/token</td><td>48 / 0.55 = <strong>87 token/s</strong></td></tr>
+</tbody></table>
+<p><strong>结论</strong>：流水线并行的代价是吞吐降到 1/4，延迟涨到 27 倍；它换来的唯一东西是"单机显存装不下"这件事变得可行。所谓"聚合算力"是叙事错误，正确表述是<strong>"用延迟和吞吐换显存"</strong>。</p>
+<h3 id="54-吞吐的正确算法">5.4 吞吐的正确算法</h3>
+<pre><code>Throughput ≈ B / T_token</code></pre>
+<p><code>B</code> 由单节点显存决定（5.1，B≈48），<strong>不随节点数增长</strong>。增加节点只发生在两处：</p>
+<ol><li>链数增加（每 8 节点多一条链）→ 吞吐线性增长，但需要等量并发请求填充；</li><li>单链更长 → 吞吐反而下降。</li></ol>
+<p>因此 10 万节点的真实产能模型：</p>
+<pre><code>总产能 ≈ (N / n) × B / T_token(n) × 利用率
+       = (100000 / 8) × 48 / 0.55 × 利用率
+       = 1.09 M token/s × 利用率</code></pre>
+<p>看似很大，但要吃满这个产能需要 <strong>60 万并发活跃请求</strong>（1.25 万条链 × 48 槽）。消费级 P2P 网络的实测利用率通常在 1% 以下，对应约 1 万 token/s。这个量级不如一台 8 卡 H100 服务器。</p>
+<h3 id="55-数值表关键评审材料">5.5 数值表（关键评审材料）</h3>
+<p>取 <code>Σc_i = n × 17 ms</code>（4090 上 10 层、batch 48 的单 token 前向估值），<code>r</code> 为变量：</p>
+<table><thead><tr><th>n</th><th>RTT</th><th>计算</th><th>通信</th><th>T_token</th><th>单序列</th><th>吞吐(B=48)</th><th>通信占比</th></tr></thead><tbody>
+<tr><td>1</td><td>—</td><td>136 ms</td><td>0</td><td>136 ms</td><td>7.4 tok/s</td><td>353 tok/s</td><td>0%</td></tr>
+<tr><td>2</td><td>15 ms</td><td>136 ms</td><td>30 ms</td><td>166 ms</td><td>6.0 tok/s</td><td>289 tok/s</td><td>18%</td></tr>
+<tr><td>4</td><td>15 ms</td><td>136 ms</td><td>90 ms</td><td>226 ms</td><td>4.4 tok/s</td><td>212 tok/s</td><td>40%</td></tr>
+<tr><td>8</td><td>15 ms</td><td>136 ms</td><td>210 ms</td><td>346 ms</td><td>2.9 tok/s</td><td>139 tok/s</td><td>61%</td></tr>
+<tr><td>8</td><td>30 ms</td><td>136 ms</td><td>420 ms</td><td>556 ms</td><td>1.8 tok/s</td><td>87 tok/s</td><td>76%</td></tr>
+<tr><td>8</td><td>60 ms</td><td>136 ms</td><td>840 ms</td><td>976 ms</td><td><strong>1.0 tok/s</strong></td><td>49 tok/s</td><td>86%</td></tr>
+<tr><td>8</td><td>120 ms</td><td>136 ms</td><td>1680 ms</td><td>1816 ms</td><td>0.55 tok/s</td><td>26 tok/s</td><td>93%</td></tr>
+</tbody></table>
+<p>（n=1 一行即"单机跑得下"的基准，仅作对照，实际 141GB 装不进单卡。）</p>
+<p><strong>读法</strong>：跨公网 RTT 60 ms 时，70B 链的稳态是 <strong>1 token/s</strong>。生成 500 token 需要约 <strong>8 分钟</strong>。这是硬约束，不是优化能解决的问题，因为通信占比已达 86%。</p>
+<p><strong>由此确定的门限</strong>：L1 池的准入条件是<strong>池内两两 RTT ≤ 15 ms</strong>。这条门限比任何调度算法都重要。</p>
+<blockquote>上式与下表在 M0 实测后校验过：把框架开销 δ=1.83 ms 代入 <code>2(n-1)·(r+δ)</code>，n=8/RTT=60ms 仍为 1.0 tok/s，各项判定不变。见 5.7。</blockquote>
+<h3 id="56-prefill-才是带宽杀手">5.6 prefill 才是带宽杀手</h3>
+<p>初版方案认为"上行带宽是硬伤"，方向对，但归错了阶段。</p>
+<table><thead><tr><th>阶段</th><th>每步净荷</th><th>上行 20 Mbps 下的传输时间</th></tr></thead><tbody>
+<tr><td>decode，每 token</td><td>16 KB（1×8192×2B）</td><td>6 ms —— 几乎可忽略</td></tr>
+<tr><td>prefill，prompt=1024</td><td>16 MB</td><td><strong>6.5 s / 跳</strong></td></tr>
+<tr><td>prefill，prompt=4096</td><td>67 MB</td><td><strong>27 s / 跳</strong></td></tr>
+</tbody></table>
+<p>跨 8 跳的 4096-token prompt，仅通信就 <strong>190 秒</strong>。这与 decode 阶段"带宽几乎不构成问题"形成 3 个数量级的反差。</p>
+<p><strong>设计推论</strong>：</p>
+<ol><li>限制 prompt 上限（建议 2048 token 起步），超过则拒绝或分块。</li><li>prefill 采用 chunked streaming，与计算重叠，把有效成本降低 40-60%。</li><li>若产品必须支持长上下文，则长 prompt 必须落在<strong>单节点（n=1 或 n=2）</strong>，即接受"能跑长文的那条链装的是小模型"这一现实。</li><li>客户端应缓存 prefix KV（跨请求复用 system prompt），避免重复 prefill。</li></ol>
+<h3 id="57-m0-实测校验本节数据来自真实进程不是估值">5.7 M0 实测校验（本节数据来自真实进程，不是估值）</h3>
+<p><strong>环境</strong>：单机三进程链（worker 端口 19081/19082/19083），TinyLlama-1.1B-Chat 切成 0-7 / 8-15 / 16-21+lm_head，<strong>三进程共享一张 RTX 3060 12GB</strong>，线格式 fp16，计算 fp16，L2 控制面真实参与路由。</p>
+<p><strong>计时口径</strong>（这决定了数据可不可信）：每个 worker 把一次请求切成四段——<code>unpack</code>（反序列化 + dtype 转换）/ <code>fwd</code>（前向）/ <code>pack</code>（序列化）/ <code>down</code>（阻塞等待下游）。网络时间靠差分反解 <code>net_i = down_us[i] − (下游 unpack+fwd+pack+down)</code>，不靠埋点。另用 <code>/ping</code> 端点测纯网络基线。</p>
+<blockquote>反面教材：一开始把"发请求→收响应"整个区间记作网络，得到 α≈10 ms 的假象。拆开后才发现 loopback 的纯 RTT 只有 0.5 ms。<strong>计时口径错了，后面所有公式都是垃圾。</strong></blockquote>
+<p><strong>实测结果</strong>：</p>
+<table><thead><tr><th>场景</th><th>TTFT</th><th>decode</th><th>稳态</th><th>网络占比</th></tr></thead><tbody>
+<tr><td>prompt=6 tok</td><td>29.2 ms</td><td>47.5 ms/token</td><td>21.1 tok/s</td><td>prefill 13.4% / decode 9.9%</td></tr>
+<tr><td>prompt=1024 tok</td><td>168.4 ms</td><td>46.7 ms/token</td><td>21.4 tok/s</td><td>prefill 7.4% / decode 22.0%</td></tr>
+</tbody></table>
+<p><strong>β = 1.694 ms/layer（两次独立测量 1.681 / 1.694）</strong>，与 5.5 表隐含的 1.7 ms/层数值巧合地一致，但<strong>机制完全不同</strong>——这一点比数字本身重要：</p>
+<table><thead><tr><th></th><th>70B @ 4090（估算）</th><th>TinyLlama @ 3060（实测）</th></tr></thead><tbody>
+<tr><td>单层权重</td><td>1.71 GB</td><td>0.10 GB</td></tr>
+<tr><td>显存带宽</td><td>1008 GB/s</td><td>360 GB/s</td></tr>
+<tr><td>理论 memory-bound</td><td><strong>1.70 ms</strong></td><td><strong>0.28 ms</strong></td></tr>
+<tr><td>实测</td><td>~1.7 ms（未测）</td><td><strong>1.69 ms（6 倍于理论）</strong></td></tr>
+<tr><td>瓶颈</td><td>显存带宽</td><td><strong>kernel launch</strong></td></tr>
+</tbody></table>
+<p><strong>推论一：分片不能太小。</strong> 8 层 × 100 MB 的分片在 GPU 上不是 memory-bound 而是 kernel-launch-bound，每 token 要发几百个 kernel，每个 1-2 μs 的启动开销叠起来就吃掉了 6 倍于显存搬运的时间。这从反面证明了 4.1 的"链长 ≤ 8、每段 ≥ 10 层"约束：<strong>不是显存不够才要限制链长，是分片太细会让计算效率跌到 1/6</strong>。</p>
+<p><strong>推论二：通信占比的判定。</strong> loopback 上 decode 网络占比只有 9.9%-22%，看起来"通信不是问题"——但这是 RTT=0.5 ms 的假象。用实测 δ=1.83 ms 代入 5.2 公式重算 70B/n=8：</p>
+<table><thead><tr><th>RTT</th><th>计算</th><th>通信 (含 δ)</th><th>T_token</th><th>单序列</th><th>与原 5.5 表差异</th></tr></thead><tbody>
+<tr><td>15 ms</td><td>136 ms</td><td>236 ms</td><td>372 ms</td><td>2.69 tok/s</td><td>+5.5%</td></tr>
+<tr><td>30 ms</td><td>136 ms</td><td>446 ms</td><td>582 ms</td><td>1.72 tok/s</td><td>+2.0%</td></tr>
+<tr><td>60 ms</td><td>136 ms</td><td>866 ms</td><td>1002 ms</td><td><strong>1.00 tok/s</strong></td><td>+0.2%</td></tr>
+</tbody></table>
+<p><strong>结论不变</strong>：RTT=60 ms 时仍是 1 token/s，通信占比 86%。δ 的修正量在 0.2%-5.5%，<strong>不改变任何 Go/No-Go 判定</strong>。</p>
+<p><strong>推论三：δ 什么时候才值得优化。</strong> 只有当池内 RTT 降到与 δ 同量级（≤ 3 ms，即同机房或局域网）时，JSON+HTTP 的 1.8 ms 才成为主要成本。在那之前换 Protobuf/gRPC 是过早优化。这条应写进 M1 的触发条件：<strong>若 M1 实测同城 RTT 中位数 &lt; 5 ms 且通信占比 &gt; 30%，才启动序列化层替换</strong>。</p>
+<p><strong>本节没覆盖什么</strong>（留给完整 M0）：</p>
+<ul><li>跨公网的真实 RTT（本节 RTT≈0.5 ms，是全局下界，不是典型值）</li><li>一进程一卡的真实吞吐（本节三进程共享一卡，α 的 p90 被拉到 18 ms 就是资源争抢所致）</li><li>并发槽位 B&gt;1 时的显存与调度行为</li><li>70B 量级的实际 β（本节用 TinyLlama 验证的是<strong>通路与口径</strong>，不是 70B 性能）</li></ul>
+<hr>
+<span id="6"></span><h2 id="6-网络与穿透">6. 网络与穿透</h2>
+<h3 id="61-直连率是经济性的唯一决定变量">6.1 直连率是经济性的唯一决定变量</h3>
+<p>初版方案写的是"STUN 打洞，失败走 TURN"。在 10 万节点规模下这条路径<strong>不可行</strong>，原因不在技术而在账单（6.4）。因此网络层的政策必须从"降级"改为"准入"：</p>
+<blockquote><strong>打洞失败 = 节点不可加入池。</strong> 不存在中继态。</blockquote>
+<p>这把压力前置到接入成功率上。接入成功率每提升 5 个百分点，直接决定方案存亡。</p>
+<h3 id="62-打洞策略优先级">6.2 打洞策略优先级</h3>
+<table><thead><tr><th>优先</th><th>路径</th><th>预期成功率</th><th>备注</th></tr></thead><tbody>
+<tr><td>P0</td><td>IPv6 直连（双方均有 GUA）</td><td>95%+（对有 IPv6 者）</td><td>国内移动/电信 IPv6 覆盖已较高，应作为主路径</td></tr>
+<tr><td>P1</td><td>IPv4 UDP 打洞（STUN，双侧锥形）</td><td>80-90%</td><td>需同时用多个 STUN 服务器交叉判定 NAT 类型</td></tr>
+<tr><td>P2</td><td>UPnP/NAT-PMP/PCP 主动开洞</td><td>视路由器</td><td>客户端启动时尝试，成功率提升 10-20 pt</td></tr>
+<tr><td>—</td><td>TURN 中继</td><td>政策禁止</td><td>见 6.4</td></tr>
+</tbody></table>
+<p>对称型 NAT（Symmetric）无法打洞，这类节点只能作为"纯客户端"（发起方）参与，不能作为链上的中间段。<strong>注册时必须探测并上报 NAT 类型</strong>，这是 <code>registry</code> 的核心画像字段。</p>
+<h3 id="621-l2-控制面维持-ipv4-only决策">6.2.1 L2 控制面维持 IPv4-only（决策）</h3>
+<p>控制面采用"节点主动出站连接"模式：任何 NAT 之后的节点都具备 IPv4 出站能力，因此 <code>registry</code> / <code>router</code> 只需一个 IPv4 入口，<strong>不依赖、也不配置 IPv6 入站</strong>。</p>
+<p>IPv6 的全部价值集中在 L1 节点之间的打洞（见 6.2 P0 路径），与 L2 无关。二者不要混为一谈。</p>
+<p>约束：</p>
+<ol><li>控制面任何对外端口不得配置 IPv6 监听，避免多一个易漏配的防火墙面。</li><li>若 M2 阶段需要提供"节点 IPv6 可达性自检"，只新增<strong>一条</strong> IPv6 规则指向专用端口，不复用 80/443。</li><li>云厂商的 IPv6 流量通常与 IPv4 流量包分开计费，启用前须确认计费口径。</li></ol>
+<h3 id="63-池准入与聚类">6.3 池准入与聚类</h3>
+<pre><code>准入条件（AND）：
+  1. NAT 类型 ∈ {FullCone, RestrictedCone, PortRestrictedCone} 或具备公网 IPv6
+  2. 上行带宽实测 ≥ 5 Mbps（prefill 阶段需要）
+  3. 显存 ≥ 20 GB（10 层 70B 分片下限）
+  4. 与池内已有节点 RTT ≤ 15 ms
+
+聚类键：/24 IPv4 段前缀 + ASN + 城市</code></pre>
+<p>用 ASN + 城市而不是经纬度：同一运营商同城内的 RTT 中位数通常 &lt; 10 ms，跨运营商即使同城也可能 30 ms 以上。</p>
+<h3 id="64-turn-成本测算否决性证据">6.4 TURN 成本测算（否决性证据）</h3>
+<p>假设条件：平均每节点上行 <code>f = 1 Mbps</code>（约 4 个并发 decode 序列），打洞失败率 <code>p</code>，则需中继的常驻带宽 <code>B = p × N × f</code>：</p>
+<table><thead><tr><th>打洞失败率 p</th><th>中继带宽</th><th>月流量</th><th>包月流量费（0.8 元/GB）</th></tr></thead><tbody>
+<tr><td>10%</td><td>10 Gbps</td><td>3.24 PB</td><td><strong>259 万元</strong></td></tr>
+<tr><td>5%</td><td>5 Gbps</td><td>1.62 PB</td><td><strong>130 万元</strong></td></tr>
+<tr><td>1%</td><td>1 Gbps</td><td>324 TB</td><td>26 万元</td></tr>
+<tr><td>0.5%</td><td>0.5 Gbps</td><td>162 TB</td><td>13 万元</td></tr>
+</tbody></table>
+<p>（流量 = 带宽 × 2.592×10⁶ s；10 Gbps = 1.25 GB/s）</p>
+<p>而消费级网络的打洞失败率通常在 10-30% 区间。<strong>中继模式的经济性直接击穿</strong>，且成本随规模线性放大，没有规模效应。</p>
+<p>对比：如果改为"失败即不可加入"，成本降为 0，代价是接入成功率下降 10-30%。这个交换在任何情况下都划算。</p>
+<p><strong>例外条款</strong>：允许 ≤ 5 个节点的固定中继（用于开发调试），不进生产路径。</p>
+<hr>
+<span id="7"></span><h2 id="7-容错与调度">7. 容错与调度</h2>
+<h3 id="71-失败模式分类与处置">7.1 失败模式分类与处置</h3>
+<table><thead><tr><th>模式</th><th>检测方式</th><th>处置</th><th>用户可见影响</th></tr></thead><tbody>
+<tr><td>节点进程崩溃</td><td>心跳超时 3 次</td><td>剔除 + 用副本替换 + <strong>前缀重放</strong></td><td>延迟增加 ≈ 已耗时 × 1.2</td></tr>
+<tr><td>网络抖动（高 RTT）</td><td>单跳耗时 &gt; 3σ</td><td>不切换，继续（切换代价更高）</td><td>该 token 变慢</td></tr>
+<tr><td>静默错误（返回错误激活）</td><td>抽查重算</td><td>立即降信誉 + 剔除 + 重放</td><td>延迟增加</td></tr>
+<tr><td>节点主动退出</td><td>优雅关闭信号</td><td>等当前批次结束后再摘除</td><td>无</td></tr>
+<tr><td>链首/末段故障</td><td>心跳</td><td>整链重建</td><td>请求重试</td></tr>
+</tbody></table>
+<h3 id="72-重放语义关键设计约束">7.2 重放语义（关键设计约束）</h3>
+<p>中间激活不落盘，因此<strong>不存在"从断点续算"</strong>。故障处置只有一种语义：</p>
+<pre><code>on_failure(chain, token_index):
+    record_cost(consumed_tokens)         # 已生成的 token 可保留
+    new_chain = router.replace(chain, bad_node)
+    replay(prefix = prompt + consumed_tokens)   # 重新 prefill 整个前缀</code></pre>
+<p>这带来两个必须提前定好的约束：</p>
+<ol><li><strong>重放成本 ≈ 一次完整 TTFT</strong>。所以故障率必须极低，否则"看起来成功的请求"其实是 3 倍延迟。</li><li><strong>超时预算必须按"允许重放 1 次"计算</strong>：<code>timeout = 2 × TTFT + max_new_tokens × T_token × 1.5</code>。</li></ol>
+<p>降低重放代价的手段（按性价比排序）：</p>
+<ul><li>保留已生成 token，只重放前缀（必须做，成本最低）</li><li>前缀 KV 快照到链首节点的内存（可选，收益约 40%，实现复杂）</li><li>分段校验点（Checkpoint）：仅对 &gt; 2048 token 的长请求启用</li></ul>
+<h3 id="73-调度目标函数">7.3 调度目标函数</h3>
+<p><code>router</code> 不做"全局最优"，因为节点状态在 10 万规模下必然滞后。采用<strong>两阶段贪心</strong>：</p>
+<pre><code>阶段 1（池选择，离线）：
+    pool = argmin over pools of ( p95_rtt(client, pool) )
+           过滤：pool.free_slots ≥ 阈值
+
+阶段 2（链组建，在线）：
+    chain = 沿池内节点的 RTT 完全图求最短 Hamilton 路径
+            约束：每段层数 ∈ [8, 11]，副本不同节点
+    代价函数 = Σ rtt(i,j) + λ·load_j + μ·1[node 未就绪]</code></pre>
+<p><code>λ</code> 取 0.2 ms/单位负载，<code>μ</code> 取 200 ms（未就绪节点的惩罚，约等于一次重放成本）。</p>
+<p><strong>明确不做</strong>：不引入地理位置亲和性的机器学习模型。RTT 矩阵已经是最好的特征，学习模型在数据稀疏处会给出负收益。</p>
+<hr>
+<span id="8"></span><h2 id="8-安全与可信">8. 安全与可信</h2>
+<h3 id="81-威胁模型">8.1 威胁模型</h3>
+<table><thead><tr><th>威胁</th><th>动机</th><th>难度</th><th>现有方案能否覆盖</th></tr></thead><tbody>
+<tr><td>免费搭车（只占资源不贡献）</td><td>省钱</td><td>低</td><td>能（准入门槛 + 配额）</td></tr>
+<tr><td>Sybil（批量注册刷信誉）</td><td>操纵路由</td><td>中</td><td>部分（API Key + 设备指纹）</td></tr>
+<tr><td><strong>错误计算（返回错误激活值）</strong></td><td>破坏/陷害</td><td>中</td><td><strong>不能，需专门机制</strong></td></tr>
+<tr><td>内容窃取（记录 hidden 反演 prompt）</td><td>情报</td><td>高</td><td><strong>不能，架构性缺陷</strong></td></tr>
+<tr><td>拒绝服务（收下请求不返回）</td><td>恶意</td><td>低</td><td>能（超时剔除）</td></tr>
+</tbody></table>
+<p>第 3 项是最本质的：激活值没有廉价的可验证性。校验和只能证明"传输未损坏"，不能证明"计算正确"。</p>
+<h3 id="82-激活值验证方案分层抽查--api-oracle-对照">8.2 激活值验证方案（分层抽查 + API Oracle 对照）</h3>
+<pre><code>常态：单副本执行
+抽查（概率 q，默认 2%）：同一 micro-batch 内随机选一个分片，发往副本 B 重算，
+                          与主副本结果比对（cosine &gt; 0.999 视为一致）
+高价值请求（用户显式标记或长请求）：q = 20%
+检出后：扣质押 + 全局封禁设备指纹 + 该节点历史产出标记待复查</code></pre>
+<p>成本：<code>q × 单段计算成本</code>，2% 抽查率下总开销增加约 2%（可接受）。</p>
+<p>检出能力：恶意节点每次作恶被抽查命中的概率为 <code>q × P(被选中)</code>。若一个恶意节点承担 1% 的流量，平均需要 <code>1/(0.02×0.01) = 5000</code> 次作恶才暴露。<strong>这个威慑太弱</strong>。</p>
+<p>补强措施（v0.2 需立项）：</p>
+<ul><li>新节点前 100 次任务抽查率提至 20%，通过后降为 2%（类似 TLS 的 trust-on-first-use）</li><li>引入"金丝雀请求"：由控制面伪造已知答案的请求（用随机 token 触发可预测输出，例如让模型复述给定串），命中即判定</li><li>同一 IP 段/设备指纹的节点共享信誉，防止 Sybil 稀释</li></ul>
+<p><strong>补强措施（v0.2 立项）：API Oracle 离线对照</strong></p>
+<p>仅靠 2% 的抽查率，面对极低频的恶意节点威慑力不足。为此引入商业 API 作为"正确性 Oracle"，只对比结果，不接入推理链路，不污染架构性能测量。</p>
+<ul><li><strong>机制</strong>：L2 控制面在离线状态下，按 2% 的概率收集（Prompt, 本地分片链输出）。调用同一参数级别的商业 API（如 Qwen-72B 商业版）生成基准输出。</li><li><strong>判据</strong>：计算两者输出的 Token 级余弦相似度或精确匹配率。若某节点的产出与 Oracle 频繁偏离，直接触发信誉扣分或惩罚。</li><li><strong>成本控制</strong>：仅对抽样请求调用 API，按当前商业 API 价格（约 4-8 元/百万 token），成本可忽略。</li><li><strong>架构约束</strong>：该机制<strong>必须异步离线运行</strong>，绝不能在实时推理链路上同步调用 API，以确保 P2P 链路的延迟和吞吐测量（特别是 M0/M1 的 α/β 指标）不被污染。</li></ul>
+<h3 id="83-准入与信誉">8.3 准入与信誉</h3>
+<pre><code>信誉 = 基础分 0.5
+     + 成功率贡献（每 1000 次 +0.01，上限 +0.3）
+     - 故障率惩罚
+     - 抽查不一致（一次 -0.5，两次永久封禁）
+准入路由的最低信誉：0.6</code></pre>
+<h3 id="84-隐私这是一个架构性缺陷必须写进产品说明">8.4 隐私：这是一个架构性缺陷，必须写进产品说明</h3>
+<p>流水线中每个节点收到的输入是 <strong>hidden states</strong>，而非文本。直觉上这更安全，但实际上：</p>
+<ul><li>hidden states 与输入 token 是<strong>双射</strong>的；已有大量模型反演研究（embedding inversion）能在白盒条件下高精度还原 prompt。</li><li>节点只要记录 <code>(hidden_in, hidden_out)</code> 对，就能离线反演。</li><li>即使不反演，节点也能通过 hidden 的统计特征推断<strong>领域、语言、长度、是否含代码/PII</strong>。</li></ul>
+<p><strong>结论：在无 TEE 的情况下，"隐私保护"不是本方案的价值，反而是一个需要向用户披露的风险。</strong> 消费级 GPU 上不存在可用的机密计算路径（H100 CC 模式在消费卡不可用，同态加密对 LLM 不现实）。</p>
+<p>产品侧必须做到：</p>
+<ol><li>明确告知"你的 prompt 会以向量形式经过志愿节点"。</li><li>提供端到端加密的<strong>私有池</strong>模式（自己控制的 8 台机器，链内可信）。</li><li>对敏感输入提供本地小模型兜底，不进公网链。</li></ol>
+<hr>
+<span id="9"></span><h2 id="9-成本测算">9. 成本测算</h2>
+<h3 id="91-控制面l2">9.1 控制面（L2）</h3>
+<table><thead><tr><th>项</th><th>规格</th><th>月成本</th></tr></thead><tbody>
+<tr><td>云服务器</td><td>2C4G × 2（主备），1000 节点</td><td>~200 元</td></tr>
+<tr><td>带宽</td><td>心跳 1000 × 0.5 KB / 10 s ≈ 50 KB/s</td><td>忽略</td></tr>
+<tr><td>对象存储</td><td>分片元数据 + 日志，100 GB</td><td>~20 元</td></tr>
+<tr><td><strong>合计</strong></td><td></td><td><strong>&lt; 300 元/月</strong></td></tr>
+</tbody></table>
+<p>控制面成本可忽略——这验证了"控制面/数据面分离"的正确性。真正让成本崩掉的是 6.4 的中继流量。</p>
+<h3 id="92-单条链的硬件成本8-台-4090">9.2 单条链的硬件成本（8 台 4090）</h3>
+<table><thead><tr><th>项</th><th>计算</th><th>月成本</th></tr></thead><tbody>
+<tr><td>折旧</td><td>8 × 2.5 万元 / 36 月</td><td>5556 元</td></tr>
+<tr><td>电费</td><td>8 × 0.5 kW × 720 h × 0.8 元</td><td>2304 元</td></tr>
+<tr><td>带宽</td><td>家用宽带已摊薄</td><td>0</td></tr>
+<tr><td>运维（按 10% 人力折算）</td><td>—</td><td>2000 元</td></tr>
+<tr><td><strong>合计</strong></td><td></td><td><strong>≈ 9860 元/月</strong></td></tr>
+</tbody></table>
+<h3 id="93-与商业-api-的对比这是最重要的否决性证据">9.3 与商业 API 的对比（这是最重要的否决性证据）</h3>
+<p>产能（满负荷，取 5.5 表中 RTT=30 ms 的 87 token/s）：</p>
+<pre><code>月产能 = 87 × 2.592×10⁶ ≈ 225 M token
+满负荷单位成本 = 9860 / 225 ≈ 44 元 / 百万 token
+按现实利用率 10% → 440 元 / 百万 token</code></pre>
+<table><thead><tr><th>供给方式</th><th>单价（输出 token）</th><th>相对成本</th></tr></thead><tbody>
+<tr><td>商业 API（70B 级）</td><td>4-8 元 / 百万</td><td>1×</td></tr>
+<tr><td>商业 API（671B MoE 级）</td><td>8-16 元 / 百万</td><td>2×</td></tr>
+<tr><td>本项目自建，满负荷</td><td>~44 元 / 百万</td><td><strong>5-10×</strong></td></tr>
+<tr><td>本项目自建，10% 利用率</td><td>~440 元 / 百万</td><td><strong>50-100×</strong></td></tr>
+</tbody></table>
+<p><strong>结论：不存在任何"省钱的算力"故事。</strong> 这个项目的价值必须在成本之外找：抗审查、断网可用、教学与实验、以及"不依赖单一厂商"的自主性。任何对外宣传如果以"便宜"或"算力民主化能省钱"为卖点，都会在第一轮质询中崩塌。</p>
+<h3 id="94-成本结构的启示">9.4 成本结构的启示</h3>
+<p>自建的固定成本（折旧 + 电费）占 80%，且与利用率无关。因此唯一的成本优化方向是<strong>提高利用率</strong>：让志愿者池承接持续的后台批处理任务（离线数据标注、合成数据生成、批量翻译），而不是等用户发请求。这条路线与"交互式服务"反向，但经济上成立。</p>
+<hr>
+<span id="10"></span><h2 id="10-实验计划与里程碑">10. 实验计划与里程碑</h2>
+<h3 id="m0链长延迟曲线2-周最高优先级">M0：链长–延迟曲线（2 周，最高优先级）</h3>
+<p><strong>M0 第 0 步（已完成）</strong>：单机三进程链跑通，验证通路与计时口径，产出 <code>m0-pipeline/</code>。</p>
+<ul><li>分片前向数值正确：与完整模型相比 <code>max_abs_diff</code> = 0.0195（fp16 量化噪声），argmax 一致；增量 decode 逐 token 一致</li><li>只加载本分片权重即可工作（验证"节点无需持有完整模型"）</li><li>拿到 α/β/γ 的 loopback 下界，并用 δ=1.83 ms 校验了 5.5 表（见 5.7）</li><li>故障注入：kill -9 末段后 32 s，<code>/v1/route</code> 返回 <code>HTTP 503</code> +</li></ul>
+<p><code>rejected:["shard 2 unusable: [...(heartbeat expired)]"]</code>——<strong>拒绝整链而不是截短后返回 200</strong></p>
+<p><strong>M0 第 1 步（待做，下面这些才是真正的链长–延迟曲线）</strong>：把同一个 worker 二进制拆到多台机器，引入真实 RTT。</p>
+<p><strong>目的</strong>：用实测替换第 5 章的全部估值，确定 <code>α</code>（每跳开销）、<code>β</code>（每 token 计算）、<code>γ</code>（prefill 带宽系数）。</p>
+<p><strong>拓扑</strong>：4 台异构机器</p>
+<table><thead><tr><th>编号</th><th>环境</th><th>预期 RTT 到 #1</th></tr></thead><tbody>
+<tr><td>N1</td><td>苏州家宽（电信，有 IPv6）</td><td>0</td></tr>
+<tr><td>N2</td><td>公司专线</td><td>5-15 ms</td></tr>
+<tr><td>N3</td><td>5G 热点</td><td>30-60 ms</td></tr>
+<tr><td>N4</td><td>阿里云 ECS（同区域）</td><td>20-40 ms</td></tr>
+</tbody></table>
+<p><strong>拓扑前置条件（v0.2 补强）</strong>：上表中真正满足 §6.3「池内两两 RTT ≤ 15 ms」门限的只有 N1–N2 一对。若直接用这种混合网络跑 n=4，测出的 <code>α</code> 会被跨运营商、跨 5G 链路污染，拿它去定 M1 的池准入线等于刻舟求剑。执行顺序：</p>
+<ol><li><strong>降级测试法</strong>：若暂时找不到两台同城同 ISP 的机器，先退回纯局域网测试——用两台接在同一路由器下的机器跑通 n=2 / n=4，把 RTT 压到 &lt; 1 ms，测出最干净的 <code>β</code> 与框架开销 <code>δ</code>。</li><li><strong>引入同城节点</strong>：若能在公司或朋友家借到一台同城电信机器，立即接入作为 N5，专门做 <code>N1–N5–N2</code> 的同城链路测试。</li><li><strong>记录网络指纹</strong>：测试脚本中记录每次跑测的 <code>ping</code> 与 <code>traceroute</code> 输出。某段 RTT 飙升时可直接反查是否经过拥塞节点。</li></ol>
+<p><strong>变量</strong>：链长 n ∈ {1, 2, 3, 4}；prompt ∈ {128, 1024, 2048}；并发 B ∈ {1, 8}；模型 Qwen2.5-72B（Petals 生态支持较好）。</p>
+<p><strong>采集</strong>：TTFT、稳态 tok/s、每跳 RTT 分解（worker 侧打点）、每跳 CPU→GPU 搬移等待、显存峰值、进程常驻内存。所有节点必须 NTP 对齐，否则 RTT 分解不可信。</p>
+<p><strong>Go / No-Go 判据</strong>：</p>
+<table><thead><tr><th>条件</th><th>判定</th></tr></thead><tbody>
+<tr><td>同城（RTT≤15ms）n=4，prompt=1024：tok/s ≥ 3 且 TTFT ≤ 25 s</td><td><strong>Go</strong>，继续 M1</td></tr>
+<tr><td>同城 n=4 的 tok/s ∈ [2, 3)</td><td><strong>条件 Go</strong>，链长限制为 4</td></tr>
+<tr><td>同城 n=4 的 tok/s &lt; 2</td><td><strong>No-Go 长链</strong>，转 n ≤ 2 方案</td></tr>
+<tr><td>跨公网（RTT 50ms）n=4 的 tok/s ≥ 0.8</td><td>可放宽池半径到跨城</td></tr>
+</tbody></table>
+<h3 id="m110-节点单池4-周">M1：10 节点单池（4 周）</h3>
+<ul><li>1 条 8 段主链 + 2 个冗余副本（共 10 节点），同城同运营商</li><li>验收：</li><li>单序列 ≥ 2.9 tok/s（对齐 5.5 表 n=8/RTT=15ms 行）</li><li>随机注入 1 节点掉线 100 次，请求成功率 ≥ 99%，重放额外耗时 &lt; 1.5 × TTFT</li><li>连续 72 h 无人工干预</li></ul>
+<h3 id="m2100-节点--穿透--信誉8-周">M2：100 节点 + 穿透 + 信誉（8 周）</h3>
+<ul><li>验收：</li><li>家庭宽带直连率：有 IPv6 ≥ 90%，纯 IPv4 ≥ 70%</li><li>TURN 路径代码完全移除（静态检查）</li><li>恶意节点注入 3%（返回错误激活），在 20% 新节点抽查率下，<strong>首次作恶检出率 ≥ 80%</strong></li><li>registry 单机：1000 节点 × 10 s 心跳 = 100 QPS，P99 延迟 &lt; 50 ms</li></ul>
+<h3 id="m3对外发布暂缓">M3：对外发布（暂缓）</h3>
+<p><strong>暂缓理由</strong>：9.3 的成本模型为负，且 8.4 的隐私缺陷未解决。在 M0-M2 拿到实测数据前，不做任何对外承诺。</p>
+<h3 id="附带交付物">附带交付物</h3>
+<table><thead><tr><th>交付物</th><th>里程碑</th><th>说明</th></tr></thead><tbody>
+<tr><td><code>bench_pipeline.py</code></td><td>M0</td><td>链长/延迟压测，输出 CSV 与 α/β 拟合（附录 B）</td></tr>
+<tr><td><code>nat_probe</code></td><td>M2</td><td>NAT 类型探测 + 打洞成功率统计</td></tr>
+<tr><td><code>replay_cost.py</code></td><td>M1</td><td>故障注入与重放耗时测量</td></tr>
+<tr><td>决策记录 ADR-001~005</td><td>全程</td><td>记录 C1-C6 修正的落地决定</td></tr>
+</tbody></table>
+<hr>
+<span id="11"></span><h2 id="11-风险登记表">11. 风险登记表</h2>
+<table><thead><tr><th>ID</th><th>风险</th><th>概率</th><th>影响</th><th>缓解</th><th>触发信号</th></tr></thead><tbody>
+<tr><td>R1</td><td>经济性为负，项目无商业出口</td><td>高</td><td>高</td><td>定位为实验/教学平台，不承诺商业价值</td><td>9.3 测算</td></tr>
+<tr><td>R2</td><td>Petals 维护活跃度下降，上游失修</td><td>中</td><td>高</td><td>fork 锁定版本；<code>worker</code> 接口抽象为插件，可替换</td><td>上游 6 个月无 commit</td></tr>
+<tr><td>R3</td><td>Windows 安装摩擦导致接入率极低</td><td>高</td><td>中</td><td>WSL2 mirrored networking；安装器做 8 项自检；优先 Linux/macOS</td><td>安装成功率 &lt; 60%</td></tr>
+<tr><td>R4</td><td>打洞成功率不达标，池无法组建</td><td>中</td><td>高</td><td>IPv6 优先；剔除对称 NAT；降低池半径</td><td>M2 直连率 &lt; 70%</td></tr>
+<tr><td>R5</td><td>恶意节点，激活值不可验证</td><td>中</td><td>中</td><td>分层抽查 + 金丝雀 + 质押</td><td>检出率 &lt; 80%</td></tr>
+<tr><td>R6</td><td>权重分发涉及模型许可</td><td>低</td><td>高</td><td>只分发分片元数据与校验和，权重由用户自取</td><td>收到许可质询</td></tr>
+<tr><td>R7</td><td>内容合规责任</td><td>中</td><td>高</td><td>gateway 层审计；节点不落盘 token；提供私有池模式</td><td>监管问询</td></tr>
+<tr><td>R8</td><td>长 prompt 需求与带宽冲突</td><td>高</td><td>中</td><td>prompt 上限 2048；prefix KV 缓存；长文路由到小模型短链</td><td>5.6 测算</td></tr>
+</tbody></table>
+<hr>
+<span id="12"></span><h2 id="12-备选方案与放弃条件">12. 备选方案与放弃条件</h2>
+<h3 id="121-若-p2p-公网路线失败退到哪">12.1 若 P2P 公网路线失败，退到哪</h3>
+<table><thead><tr><th>备选</th><th>形态</th><th>何时选它</th></tr></thead><tbody>
+<tr><td>A. 局域网小集群</td><td>exo / llama.cpp RPC，1 Gbps+ 内网，8 台机器</td><td>直连率 &lt; 70%，但用户愿意组局域网（宿舍、实验室、公司）</td></tr>
+<tr><td>B. 短链 + 小模型</td><td>n ≤ 2，32B 级模型，延迟约 100 ms/token</td><td>M0 显示长链不可行，但可接受模型降级</td></tr>
+<tr><td>C. 纯离线单机</td><td>放弃分布式，做量化 + 分层加载</td><td>目标只是"本地跑得动大模型"</td></tr>
+<tr><td>D. PD 分离 + KV 复用</td><td>数据中心内，vLLM/SGLang</td><td>目标是吞吐与成本，不是民主化</td></tr>
+</tbody></table>
+<h3 id="122-明确的放弃条件事先约定避免沉没成本">12.2 明确的放弃条件（事先约定，避免沉没成本）</h3>
+<ol><li>M0 同城 n=4 的 tok/s &lt; 2 → 放弃长链（转 12.1-B）。</li><li>M2 直连率 &lt; 70% → 放弃公网 P2P（转 12.1-A）。</li><li>Windows 安装成功率 &lt; 60% 且不可改进 → 放弃消费级接入，转机构/机房合作。</li><li>目标需求被明确为"低延迟对话" → 放弃本项目，直接采用商业 API。</li></ol>
+<hr>
+<span id="13"></span><h2 id="13-相关工作与竞品分析核实日期2026-12-03">13. 相关工作与竞品分析（核实日期：2026-12-03）</h2>
+<p>本节对当前活跃的开源/商业 P2P 推理或算力网络进行核对。<strong>结论：本方案（L0/L1/L2 分层 + 流水线分片）在架构选择上具备不可替代性，以下项目仅作为特定子模块的设计参考，不作为主要竞品或直接接入对象。</strong></p>
+<table><thead><tr><th>项目</th><th>架构同构性</th><th>是否分片 (PP/TP)</th><th>激励机制</th><th>隐私保护基线</th><th>对本项目的参考价值</th></tr></thead><tbody>
+<tr><td><strong>Petals</strong></td><td>极高（链式 DHT）</td><td>是（层切分流水线）</td><td>无（纯志愿）</td><td>无（可见 hidden states）</td><td><strong>基线框架</strong>。参考其容错重放（replay）与 NAT 穿透设计。</td></tr>
+<tr><td><strong>mycellm</strong></td><td>高（P2P 推理网）</td><td>未知（依赖底层）</td><td><strong>纯无代币</strong>（Ed25519 收据 + 零和信用）</td><td>未知</td><td><strong>信用机制参考</strong>。其"以算力换算力"的零和信用体系，可作为 L2 信誉分的借鉴。</td></tr>
+<tr><td><strong>OpenHydra</strong></td><td>中（无中心发现）</td><td>是（示例 27B/4×16GB）</td><td><strong>文档矛盾</strong>（宣称无代币，但提及 69M HYDRA token）</td><td>未知</td><td><strong>发现机制参考</strong>。参考其无中心节点的发现协议。因其代币设定矛盾，不作为激励模型参考。</td></tr>
+<tr><td><strong>NVIDIA PAIR</strong></td><td>低（局域网设备路由）</td><td><strong>否</strong>（请求级路由，每请求单机跑完）</td><td>无</td><td>较高（局域网内）</td><td><strong>不适用于 M0</strong>。仅参考其局域网内设备发现与健康跟踪机制，无法验证跨节点分片通信。</td></tr>
+</tbody></table>
+<p><strong>避坑提示</strong>：切勿将外部网络作为 M0 阶段的算力补充。异构网络的不可控抖动和协议冲突，会直接导致无法提取干净的 <code>α/β/γ</code> 实测数据。</p>
+<hr>
+<h2 id="附录-a术语">附录 A：术语</h2>
+<table><thead><tr><th>术语</th><th>含义</th></tr></thead><tbody>
+<tr><td>流水线并行（PP）</td><td>按层切分模型，节点串行传递中间激活</td></tr>
+<tr><td>张量并行（TP）</td><td>按矩阵维度切分，每层都要通信，仅适合 NVLink</td></tr>
+<tr><td>分片（shard）</td><td>一段连续的模型层，本方案中 8-11 层</td></tr>
+<tr><td>槽位（B）</td><td>单节点可同时服务的序列数，由 KV cache 显存决定</td></tr>
+<tr><td>TTFT</td><td>Time To First Token，首 token 延迟</td></tr>
+<tr><td>重放（replay）</td><td>故障后从链首重新计算整个前缀</td></tr>
+<tr><td>直连率</td><td>无需中继即可建立连接的节点比例</td></tr>
+<tr><td>α / β / γ</td><td>每跳固定开销 / 单层单 token 计算时间 / prefill 带宽系数</td></tr>
+</tbody></table>
+<h2 id="附录-b压测脚本设计bench_pipelinepy">附录 B：压测脚本设计（<code>bench_pipeline.py</code>）</h2>
+<pre><code>输入
+  --nodes       node_id 列表（已注册且互相可达）
+  --chain-len   1,2,3,4,8（对每个值重建链）
+  --prompts     128,1024,2048
+  --batch       1,8
+  --repeat      5（取中位数）
+
+采集（每 token）
+  t_send[i]     第 i 跳发出时刻（worker 本地时钟）
+  t_recv[i]     第 i 跳收到时刻
+  t_prev_done   上一跳计算完成时刻
+  gpu_mem_peak
+
+派生指标
+  单跳 RTT      = t_recv[i] - t_send[i]
+  单跳计算 c_i  = t_prev_done[i] - t_recv[i]
+  α             = median(单跳 RTT) - 理论传输时间
+  β             = median(c_i) / 该段层数
+  γ             = prefill 耗时 / (prompt_len × hidden × 2 / 实测上行)
+
+输出
+  results/{chain_len}_{rtt_class}.csv
+  fit_report.md（α、β、γ 与 5.2 公式的残差）</code></pre>
+<p><strong>前置条件</strong>：所有节点 NTP 对齐（偏差 &lt; 5 ms），否则 RTT 分解无意义。这是最容易踩的坑。</p>
+<h2 id="附录-c框架对比与选型">附录 C：框架对比与选型</h2>
+<table><thead><tr><th>框架</th><th>拓扑</th><th>容错</th><th>异构公网</th><th>维护活跃度</th><th>本方案适用性</th></tr></thead><tbody>
+<tr><td><strong>Petals</strong></td><td>链 + DHT 发现</td><td>有（重放）</td><td>原生设计目标</td><td>下降趋势</td><td><strong>唯一原生可用的基线</strong></td></tr>
+<tr><td>exo</td><td>环形/全连接</td><td>弱</td><td>否（同构局域网）</td><td>高</td><td>仅备选 A</td></tr>
+<tr><td>llama.cpp RPC</td><td>静态串行</td><td>无</td><td>否（需稳定低延迟）</td><td>很高</td><td>仅备选 A / 机房</td></tr>
+<tr><td>vLLM + PD 分离</td><td>TP/PP/PD</td><td>N/A</td><td>否</td><td>很高</td><td>数据中心，参考其 KV 传输设计</td></tr>
+<tr><td>Hivemind</td><td>DHT 基础层</td><td>基础</td><td>是</td><td>低</td><td>仅作为 Petals 的依赖</td></tr>
+</tbody></table>
+<p><strong>选型结论</strong>：以 Petals 为基线，但做两件事降低单点依赖——(1) fork 并锁定版本，只做必要修补；(2) 把 <code>worker</code> 的模型执行层抽象为接口，使得替换为 llama.cpp RPC 后端成为可能。</p>
+<p><strong>模型支持清单（v0.1）</strong>：仅 dense 且层数 ≥ 40 的模型。Llama-3.1-70B / Qwen2.5-72B / Yi-34B。明确不支持任何 MoE 架构。</p>
+<hr>
+<h2 id="评审请求">评审请求</h2>
+<p>请重点对以下 4 项给出意见，其余条目可按默认通过：</p>
+<ol><li><strong>第 5.5 节的 <code>Σc_i = n × 17 ms</code> 取值</strong>：是否有实测依据？若无，M0 的首要任务就是测它，因为它直接决定链长上限。</li><li><strong>第 6.1 节的"打洞失败即不可加入"政策</strong>：是否接受由此带来的接入率损失（预估 10-30%）？</li><li><strong>第 8.4 节的隐私结论</strong>：是否接受"公网 P2P 不具备隐私保护能力"这一判断？若不接受，需要追加 TEE 可行性论证。</li><li><strong>第 10 节的 M3 暂缓</strong>：是否同意在成本模型为负时不对外发布？</li></ol></main></body></html>

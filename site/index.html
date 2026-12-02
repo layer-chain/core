@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2P LLM · 公开实验记录 | M0</title>
+<meta name="description" content="去中心化大模型推理的公开实验记录：真实快照、能力边界、可复现基准。不是产品，是实验。">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#top"><span class="brand-mark">◇</span> P2P<span class="dim">/</span>LLM <span class="brand-stage">M0</span></a>
+  <nav>
+    <a href="#data">实验数据</a>
+    <a href="#bounds">能力边界</a>
+    <a href="#repro">复现</a>
+    <a href="#road">进度</a>
+    <a href="/DESIGN.html">DESIGN.md <span class="ext">↗</span></a>
+  </nav>
+  <span class="top-status"><i class="dot amber"></i> 实验进行中 · 无可用服务</span>
+</header>
+
+<main>
+
+<!-- ── HERO ─────────────────────────────────────────── -->
+<section class="hero" id="top">
+  <div class="hero-copy">
+    <div class="eyebrow">公开实验记录 <span class="sep">/</span> 2026-12-02 评审稿 v0.1</div>
+    <h1>把闲置 GPU 接入一个<br><span class="hl">去中心化推理网络</span></h1>
+    <p class="sub">这不是一个产品，是一份<strong>可复现的实验记录</strong>。<br>
+       我们正在测量 α / β / γ，并把所有「不成立」的结论写在文档里。</p>
+    <div class="cta">
+      <a class="btn primary" href="#data">查看实验数据 <span>↓</span></a>
+      <a class="btn" href="/DESIGN.html">读 DESIGN.md <span class="ext">↗</span></a>
+      <a class="btn ghost" href="#repro">自己复现 <span>↓</span></a>
+    </div>
+    <p class="hero-note">目前没有安装命令、没有在线服务、没有代币。M3 对外发布处于暂缓状态。</p>
+  </div>
+
+  <div class="hero-figure">
+    <div class="fig-title">链内拓扑 <span class="dim">/ n ≤ 8，每层 8–11，池内 RTT ≤ 15ms</span></div>
+    <svg class="chain" viewBox="0 0 720 116" role="img" aria-label="8 个分片节点组成的推理链示意">
+      <defs>
+        <marker id="ar" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+          <path d="M0,0 L7,3.5 L0,7 z" fill="#3d4a52"></path>
+        </marker>
+      </defs>
+      <g fill="none" stroke="#3d4a52" stroke-width="1.5">
+        <path d="M87 47 H103" marker-end="url(#ar)"></path>
+        <path d="M179 47 H195" marker-end="url(#ar)"></path>
+        <path d="M271 47 H287" marker-end="url(#ar)"></path>
+        <path d="M363 47 H379" marker-end="url(#ar)"></path>
+        <path d="M455 47 H471" marker-end="url(#ar)"></path>
+        <path d="M547 47 H563" marker-end="url(#ar)"></path>
+        <path d="M639 47 H655" marker-end="url(#ar)"></path>
+      </g>
+      <g class="nodes">
+        <g transform="translate(15,18)"><rect width="72" height="58" rx="3"></rect><text x="36" y="25">shard 0</text><text x="36" y="42" class="sub-t">0–9 层</text></g>
+        <g transform="translate(107,18)"><rect width="72" height="58" rx="3"></rect><text x="36" y="25">shard 1</text><text x="36" y="42" class="sub-t">10–19</text></g>
+        <g transform="translate(199,18)"><rect width="72" height="58" rx="3"></rect><text x="36" y="25">shard 2</text><text x="36" y="42" class="sub-t">20–29</text></g>
+        <g transform="translate(291,18)"><rect width="72" height="58" rx="3"></rect><text x="36" y="25">···</text><text x="36" y="42" class="sub-t">8–11 层</text></g>
+        <g transform="translate(383,18)"><rect width="72" height="58" rx="3"></rect><text x="36" y="25">shard 6</text><text x="36" y="42" class="sub-t">60–69</text></g>
+        <g transform="translate(475,18)"><rect width="72" height="58" rx="3"></rect><text x="36" y="25">shard 7</text><text x="36" y="42" class="sub-t">70–79</text></g>
+        <g transform="translate(567,18)"><rect width="72" height="58" rx="3" class="tail"></rect><text x="36" y="25">采样</text><text x="36" y="42" class="sub-t">lm_head</text></g>
+      </g>
+      <text x="15" y="104" class="fig-foot">首段 embed_tokens</text>
+      <text x="567" y="104" class="fig-foot">仅末段持有 lm_head</text>
+    </svg>
+    <div class="terminal">
+      <div class="term-bar"><span>本地 M0 冒烟 · 真实输出</span><span>2026-12-03 00:36</span></div>
+      <pre>[worker] cpu threads limited to 4
+[worker] layers 0..7 of 22 (8 local) embed=True lm_head=False device=cpu dtype=torch.float32 load_ms=4135
+[l2] registered as n15da6908a22fd438
+[worker] listening on 127.0.0.1:19081 shard=0 layers=0..7 next=http://127.0.0.1:19082</pre>
+    </div>
+    <p class="fig-caption">当前跑的是 <strong>TinyLlama-1.1B / CPU</strong>，用来标定通信开销，不是 70B 演示。</p>
+  </div>
+</section>
+
+<!-- ── 实验数据 ─────────────────────────────────────── -->
+<section class="section" id="data">
+  <div class="sec-head">
+    <div>
+      <div class="kicker">01 / 实验数据</div>
+      <h2>控制面快照，不是营销看板</h2>
+    </div>
+    <p class="sec-lead">数字来自 101 控制面的 <code>/healthz</code> 只读采集。<strong>控制面尚未对公网暴露</strong>，所以这里是带时间戳的快照，不是实时流。我们宁可显示 0，也不编一个 1247。</p>
+  </div>
+
+  <div class="notice" id="data-notice">
+    <i class="dot amber"></i>
+    <span>采集于 <b id="captured-at">—</b>（<span id="age">—</span>）· 来源 <code id="source">—</code> · 快照非实时</span>
+  </div>
+
+  <div class="metrics">
+    <article class="metric">
+      <div class="m-label">已注册节点 <span class="tag measured">实测快照</span></div>
+      <div class="m-value" data-k="nodes_total">—</div>
+      <div class="m-foot">其中可路由 <span data-k="nodes_ready">—</span> · 来自 registry 内存态</div>
+    </article>
+    <article class="metric">
+      <div class="m-label">已跟踪链 <span class="tag measured">实测快照</span></div>
+      <div class="m-value" data-k="chains_tracked">—</div>
+      <div class="m-foot">链组建后计入，故障后重放不复用中间态</div>
+    </article>
+    <article class="metric">
+      <div class="m-label">池内 RTT 门限 <span class="tag config">配置</span></div>
+      <div class="m-value" data-k="same_pool_rtt_ms">—<small>ms</small></div>
+      <div class="m-foot">准入线，不是实测值；跨池门限 <span data-k="cross_pool_rtt_ms">—</span> ms</div>
+    </article>
+    <article class="metric">
+      <div class="m-label">每层计算耗时 <span class="tag estimate">待实测</span></div>
+      <div class="m-value" data-k="layer_ms">—<small>ms</small></div>
+      <div class="m-foot">手算估值 β，M0 首要任务就是把它测出来</div>
+    </article>
+  </div>
+
+  <div class="pending">
+    <div class="pending-title">α / β / γ 三个数：尚未产出</div>
+    <div class="pending-grid">
+      <div><b>α</b> 每跳固定通信开销 <span class="tag stale">待测</span></div>
+      <div><b>β</b> 单 token 单层计算时间 <span class="tag stale">待测</span></div>
+      <div><b>γ</b> prefill 每 token 净荷 ÷ 上行带宽 <span class="tag stale">待测</span></div>
+    </div>
+    <p>这三个数一旦测出，方案 80% 的不确定性即消除。在那之前写调度算法都是猜测。<a href="/DESIGN.html#0-一页结论">依据：DESIGN.md §0.3</a></p>
+  </div>
+</section>
+
+<!-- ── 为什么 ───────────────────────────────────────── -->
+<section class="section" id="why">
+  <div class="sec-head">
+    <div><div class="kicker">02 / 为什么做</div><h2>三个成立的理由，不讲情怀</h2></div>
+  </div>
+  <div class="cards">
+    <article class="card">
+      <div class="card-mark">01</div>
+      <h3>链内机器全由你控制</h3>
+      <p>私有池模式下，8 台机器都归你自己，链内可信、不出局域网。我们<strong>不宣称端到端加密</strong>——中间节点需要对 hidden states 做计算，加密后无法执行；传输层 TLS 只防链路窃听。</p>
+      <span class="ref">DESIGN.md §8.4</span>
+    </article>
+    <article class="card">
+      <div class="card-mark">02</div>
+      <h3>不依赖中心化 API</h3>
+      <p>不调用 OpenAI / 云厂商模型服务。公网切断时，<strong>已经组好链的私有池可继续运行</strong>；但控制面在云服务器上，首次组建仍需可达——我们不说全局「断网可用」。</p>
+      <span class="ref">DESIGN.md §0.1 / §3.2</span>
+    </article>
+    <article class="card">
+      <div class="card-mark">03</div>
+      <h3>完整的分布式推理实验环境</h3>
+      <p>流水线并行、KV Cache、NAT 打洞、重放语义、信誉与抽查，全部可复现、可审计。目标是把「70B 为什么只能跑 1 token/s」变成你能亲手测出来的数。</p>
+      <span class="ref">DESIGN.md §4–8</span>
+    </article>
+  </div>
+</section>
+
+<!-- ── 能力边界 ─────────────────────────────────────── -->
+<section class="section" id="bounds">
+  <div class="sec-head">
+    <div><div class="kicker">03 / 能力边界</div><h2>先说不成立的部分</h2></div>
+    <p class="sec-lead">把 DESIGN.md 的评审结论直接放到首页。点依据可复核原文。</p>
+  </div>
+  <div class="table-wrap">
+    <table class="bounds-table">
+      <thead><tr><th>命题</th><th>判定</th><th>依据 / 原因</th><th>证据状态</th></tr></thead>
+      <tbody>
+        <tr><td>技术上能跑通</td><td><span class="verdict yes">成立</span></td><td>Petals 已证明异构公网可做流水线并行推理</td><td><a href="/DESIGN.html#01-可行性判定">§0.1</a></td></tr>
+        <tr><td>能聚合出「更强的算力」</td><td><span class="verdict no">不成立</span></td><td>流水线并行分摊显存、不叠加算力；吞吐降到 1/4，延迟涨 27 倍</td><td><a href="/DESIGN.html#53-为什么不是算力叠加">§5.3</a> <span class="tag estimate">手算</span></td></tr>
+        <tr><td>大规模后吞吐线性增长</td><td><span class="verdict no">不成立</span></td><td>吞吐 = B / T_token，由显存槽位与链长决定，不是节点数 × 单机吞吐</td><td><a href="/DESIGN.html#54-吞吐的正确算法">§5.4</a> <span class="tag estimate">手算</span></td></tr>
+        <tr><td>10 万节点协同推理同一请求</td><td><span class="verdict no">不成立</span></td><td>80 层是流水线深度物理上限；链长 n ≤ 8，规模体现为池数增长</td><td><a href="/DESIGN.html#41-为什么链长必须--8">§4.1</a></td></tr>
+        <tr><td>延迟可接受（交互式）</td><td><span class="verdict no">不成立</span></td><td>跨公网 RTT 60ms 时约 1 token/s；500 token 需约 8 分钟</td><td><a href="/DESIGN.html#55-数值表关键评审材料">§5.5</a> <span class="tag estimate">手算</span></td></tr>
+        <tr><td>经济性优于调用 API</td><td><span class="verdict no">不成立</span></td><td>满负荷约 44 元/百万 token（5–10×），10% 利用率约 440 元/百万（50–100×）</td><td><a href="/DESIGN.html#93-与商业-api-的对比这是最重要的否决性证据">§9.3</a></td></tr>
+        <tr><td>隐私价值成立</td><td><span class="verdict no">不成立</span></td><td>hidden states 与输入双射、可反演；无 TEE 时隐私是需披露的风险</td><td><a href="/DESIGN.html#84-隐私这是一个架构性缺陷必须写进产品说明">§8.4</a></td></tr>
+        <tr><td>抗审查 / 离线 / 教学价值</td><td><span class="verdict yes">成立</span></td><td>不依赖中心化 API，可断网自组织；这是项目价值所在</td><td><a href="/DESIGN.html#01-可行性判定">§0.1</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="promise">我们不做营销承诺。第 5 章数字为 M0 前的手算估值，实测后回填；以上结论均可在 DESIGN.md 中逐条复核。</p>
+  <p class="promise"><a href="/DESIGN.html#13">查看相关工作与架构对比 →</a> 核对 Petals / mycellm / OpenHydra / NVIDIA PAIR 的一手资料与核实日期。</p>
+</section>
+
+<!-- ── 复现 ─────────────────────────────────────────── -->
+<section class="section" id="repro">
+  <div class="sec-head">
+    <div><div class="kicker">04 / 复现实验</div><h2>四步跑出你自己的 α / β / γ</h2></div>
+    <p class="sec-lead">这里没有 <code>curl | bash</code>。先读懂，再复现，再决定要不要加入。</p>
+  </div>
+
+  <div class="steps">
+    <article class="step"><span class="step-n">01</span><h3>读设计</h3><p>先看结论与放弃条件，再决定值不值得动手。</p><code>ai.wgaat.com/DESIGN.html</code></article>
+    <article class="step"><span class="step-n">02</span><h3>准备环境</h3><p>4 台机器；显存 ≥ 20GB；上行 ≥ 5Mbps；IPv6 或锥形 NAT；同城 RTT ≤ 15ms。</p><code>§6.3 准入条件</code></article>
+    <article class="step"><span class="step-n">03</span><h3>跑标定</h3><p>链长 n ∈ {1,2,3,4}，prompt ∈ {128,1024,2048}，NTP 对齐后采集逐跳打点。</p><code>bench_pipeline.py · 附录 B</code></article>
+    <article class="step"><span class="step-n">04</span><h3>提交结果</h3><p>把 CSV 与残差报告提交上来。不一致的数据比漂亮的曲线更有价值。</p><code>results/{chain_len}_{rtt_class}.csv</code></article>
+  </div>
+
+  <div class="faq">
+    <div class="faq-title">常见问题</div>
+    <details><summary>没有公网 IP 能加入吗？</summary><p>能走 NAT 打洞：IPv6 直连优先，其次 IPv4 UDP 打洞与 UPnP 开洞。对称 NAT 无法打洞，只能作为纯客户端，不能作为链上的中间段。<strong>打洞失败即不可加入——没有 TURN 中继降级</strong>，因为 10 万节点规模下中继流量费会击穿预算。见 §6.1 / §6.2 / §6.4。</p></details>
+    <details><summary>Windows 支持吗？</summary><p>目前推荐 WSL2 / Linux。Windows 原生支持在 Roadmap 中，尚未验证。R3 风险登记的安装成功率目标是 ≥ 60%，达不到就会放弃消费级接入路线。</p></details>
+    <details><summary>我的电费谁出？</summary><p>你自己出。自建成本中折旧 + 电费占 80%，且与利用率无关，所以商业 API 更便宜。项目定位不是省钱，而是抗审查、离线与教学。建议承接后台批处理任务，别挂交互式对话。见 §9.2–9.4。</p></details>
+    <details><summary>我的 prompt 会被别人看到吗？</summary><p>公网池中，你的输入以 hidden states 形式经过志愿节点，已有研究表明可被反演。敏感输入请使用自己控制的私有池，或用本地小模型兜底，不进公网链。见 §8.4。</p></details>
+    <details><summary>节点掉线会怎样？</summary><p>中间激活不落盘，无法从断点续算。故障后保留已生成 token，从链首重放整个前缀，代价约等于一次 TTFT。超时预算按「允许重放 1 次」计算。见 §7.2。</p></details>
+  </div>
+</section>
+
+<!-- ── 进度 ─────────────────────────────────────────── -->
+<section class="section" id="road">
+  <div class="sec-head">
+    <div><div class="kicker">05 / 实验进度</div><h2>我们在做什么，以及什么时候会停</h2></div>
+  </div>
+
+  <div class="milestones">
+    <div class="ms"><div class="ms-row"><b>M0 · 链长–延迟曲线</b><span class="tag active">进行中</span></div><div class="bar"><i style="width:35%"></i></div><p>TinyLlama / CPU 冒烟已跑通；正在标定 α / β / γ，随后按 70B 档位复测。</p></div>
+    <div class="ms"><div class="ms-row"><b>M1 · 10 节点单池</b><span class="tag stale">未开始</span></div><div class="bar"><i style="width:0%"></i></div><p>1 条 8 段主链 + 2 个冗余副本；目标单序列 ≥ 2.9 tok/s，注入故障 100 次成功率 ≥ 99%。</p></div>
+    <div class="ms"><div class="ms-row"><b>M2 · 100 节点 + 穿透 + 信誉</b><span class="tag stale">未开始</span></div><div class="bar"><i style="width:0%"></i></div><p>有 IPv6 直连率 ≥ 90%，纯 IPv4 ≥ 70%；TURN 路径代码完全移除。</p></div>
+    <div class="ms"><div class="ms-row"><b>M3 · 对外发布</b><span class="tag no">暂缓</span></div><div class="bar"><i style="width:0%"></i></div><p>成本模型为负、隐私缺陷未解决；M0–M2 拿到实测数据前不做任何对外承诺。</p></div>
+  </div>
+
+  <div class="two-col">
+    <div class="panel">
+      <h3>M0 的 Go / No-Go 判据</h3>
+      <table class="mini">
+        <thead><tr><th>条件</th><th>判定</th></tr></thead>
+        <tbody>
+          <tr><td>同城 n=4，prompt=1024：≥ 3 tok/s 且 TTFT ≤ 25s</td><td><span class="verdict yes">Go</span></td></tr>
+          <tr><td>同城 n=4：2–3 tok/s</td><td><span class="tag estimate">条件 Go</span>，链长限 4</td></tr>
+          <tr><td>同城 n=4：&lt; 2 tok/s</td><td><span class="verdict no">No-Go 长链</span></td></tr>
+          <tr><td>跨公网 RTT 50ms，n=4：≥ 0.8 tok/s</td><td>可放宽池半径到跨城</td></tr>
+        </tbody>
+      </table>
+      <a class="ref-link" href="/DESIGN.html#m0链长延迟曲线2-周最高优先级">DESIGN.md §10 →</a>
+    </div>
+    <div class="panel stop">
+      <h3>我们事先约定的放弃条件</h3>
+      <ol>
+        <li>M0 同城 n=4 的 tok/s &lt; 2 → 放弃长链，转 n ≤ 2。</li>
+        <li>M2 直连率 &lt; 70% → 放弃公网 P2P，转局域网小集群。</li>
+        <li>Windows 安装成功率 &lt; 60% 且不可改进 → 转机构 / 机房合作。</li>
+        <li>目标需求被明确为「低延迟对话」→ 放弃本项目，直接用商业 API。</li>
+      </ol>
+      <a class="ref-link" href="/DESIGN.html#122-明确的放弃条件事先约定避免沉没成本">DESIGN.md §12.2 →</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="foot-main">本项目完全开源，无代币，无融资，纯技术探索。<span class="dim">仓库地址待公开。</span></div>
+  <div class="foot-sub">
+    <span>已知风险直链：</span>
+    <a href="/DESIGN.html#91-控制面l2">成本为负 §9.3</a>
+    <a href="/DESIGN.html#84-隐私这是一个架构性缺陷必须写进产品说明">隐私缺陷 §8.4</a>
+    <a href="/DESIGN.html#11-风险登记表">风险登记 §11</a>
+  </div>
+  <div class="foot-meta">DESIGN.md v0.1 · 2026-12-02 · 数据快照采集于 <span id="foot-captured">—</span></div>
+</footer>
+
+<script src="/app.js" defer></script>
+</body>
+</html>
