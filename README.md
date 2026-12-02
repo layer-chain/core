@@ -39,7 +39,9 @@
 
 α / β / γ 还没有跨机实测值。这三个数一旦测出，方案 80% 的不确定性即消除；在那之前写调度算法都是猜测。依据：[DESIGN.md §0.3](docs/p2p-llm/DESIGN.md)。
 
-**loopback 下界**（单机三进程，TinyLlama-1.1B，来自 [M0 实测记录](m0-pipeline/README.md)）：
+**loopback 下界**（单机三进程，TinyLlama-1.1B，**RTX 3060 / fp16**，来自 [M0 实测记录](m0-pipeline/README.md)）：
+
+> 首页展示的终端输出是另一次 **CPU / fp32** 冒烟（验证通路与计时口径），不要与本组 GPU 数字混读。源记录中 CPU 基线为 α=5.117 / β=9.592 ms/layer，仅用于验证口径、不可外推 70B。
 
 ```
 α = 2.371 ms/hop (median, p90=18.287)   其中 77% 是非网络开销
@@ -79,7 +81,7 @@
 | `docs/p2p-llm/DESIGN.md` | 完整技术方案（13 章 + 3 附录）：可行性判定、性能模型、放弃条件、相关工作 |
 | `l2-control-plane/` | Go 控制面：registry / meta / router / coordinator 的接口与实现 |
 | `m0-pipeline/` | M0 验证实现：三分片流水线、故障注入、α/β/γ 采集脚本与实测记录 |
-| `site/` | ai.wgaat.com 主页源码，以及由 DESIGN.md 生成 DESIGN.html 的零依赖脚本 |
+| `site/` | ai.wgaat.com 主页源码；`build_design.py` 由 DESIGN.md 生成 DESIGN.html，改文档后须重跑并同步部署 |
 
 ## 复现 M0
 

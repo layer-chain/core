@@ -8,5 +8,5 @@ l2-control-plane/dist/
 
 # 运行产物与临时文件
 m0-pipeline/logs/
-m0-pipeline/.pids
+m0-pipeline/.pids*
 *.bak
