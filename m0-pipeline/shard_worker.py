@@ -500,6 +500,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-dir", required=True)
     ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--host", default="127.0.0.1",
+                    help="监听地址。远程节点需设 0.0.0.0 以便上游跨主机访问")
+    ap.add_argument("--advertise", default="",
+                    help="注册 L2 时宣告的对外地址（host:port）。留空时回退到 --host:--port")
     ap.add_argument("--layer-from", type=int, required=True)
     ap.add_argument("--layer-to", type=int, required=True)
     ap.add_argument("--shard-idx", type=int, required=True)
@@ -532,8 +536,16 @@ def main():
     Handler.args = args
 
     if args.l2:
+        # 宣告地址：显式给优先；否则 host=0.0.0.0 时用占位让 L2 走路由推断，
+        # 非 0.0.0.0 就回退到实际 host:port
+        if args.advertise:
+            addr = args.advertise
+        elif args.host == "0.0.0.0":
+            addr = f"0.0.0.0:{args.port}"
+        else:
+            addr = f"{args.host}:{args.port}"
         payload = {
-            "addr": f"127.0.0.1:{args.port}",
+            "addr": addr,
             "pool": args.pool,
             "model": args.model_name,
             "nat_type": "full-cone",
@@ -546,9 +558,9 @@ def main():
         }
         L2Reporter(args.l2, payload).start()
 
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
-    print(f"[worker] listening on 127.0.0.1:{args.port} shard={args.shard_idx} "
+    print(f"[worker] listening on {args.host}:{args.port} shard={args.shard_idx} "
           f"layers={args.layer_from}..{args.layer_to} next={args.next_addr or '(tail)'}", flush=True)
     try:
         srv.serve_forever()

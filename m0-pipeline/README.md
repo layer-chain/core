@@ -165,3 +165,42 @@ DESIGN 的“每段 ≥ 10 层”约束。
 - 跨公网的真实 RTT 下表现如何（需要两台异地机器）
 - 多序列并发时的 KV cache 调度与显存压力
 - 节点掉线后的中间态恢复（当前只验证了"拒绝新路由"）
+
+---
+
+## 跨机实验（M0 Step 1）：把末段放到远端 CPU
+
+上面是单机三分片的 loopback 基线。跨机实验把 worker2（末段 16..21 + norm + lm_head）
+放到一台远端机器，用 SSH 隧道跨过云防火墙，测真实公网 RTT 下的 α / β。
+
+**拓扑**：本地两张 GPU 跑 shard 0/1，远端 CPU 跑 shard 2；L2 控制面在远端，本地经隧道访问。
+
+| 端口 | 用途 |
+|---|---|
+| `29080` → 远端 `9080` | L2 控制面（`/v1/route`、`/healthz`） |
+| `29083` → 远端 `19083` | worker2 的推理端点 |
+
+**先开隧道**（否则 w1 的下一跳是死地址，链会在运行期才炸）：
+
+```bash
+ssh -N -L 29080:127.0.0.1:9080 -L 29083:127.0.0.1:19083 <remote>
+```
+
+**Windows（本地侧）**：`.\run_cross.ps1` 启动 w0/w1；`-Stop` 停止；`-Status` 看端口。
+脚本假设远端控制面已就绪、隧道已通，不会自己建隧道。
+
+**远端侧脚本**（在远端机器上执行，按用途分）：
+
+| 脚本 | 作用 | 注意 |
+|---|---|---|
+| `remote_probe.sh` / `remote_status.sh` | 只读巡检：OS / 依赖 / 权重 / 端口 / 内存 | 无副作用 |
+| `remote_pip_probe.sh` / `remote_deps.sh` / `remote_setup.sh` | 探测镜像速度、安装 torch(CPU) + transformers | 会写 venv |
+| `remote_ports.sh` / `remote_fw.sh` | 查端口归属、判定防火墙拦截点 | 只读 |
+| `remote_deploy.sh` / `remote_m0.sh` | 改 l2d 单元为 3 分片、归档旧 state、起停 worker2 | **会 `systemctl restart` 并改 systemd 配置，先确认目标机器** |
+| `remote_start_w2.sh` | 起 worker2（含 `--advertise` 对外地址） | 会 `pkill -f shard_worker.py` |
+
+`shard_worker.py` 为跨机新增 `--host`（监听地址）与 `--advertise`（注册到 L2 的对外地址）；
+单机 loopback 不传这两个参数，行为与之前完全一致。
+
+**安全提醒**：这些脚本会 `sudo sed` 改 systemd 单元、`pkill` 进程、`restart l2d`。
+只在实验机上跑，不要对生产机执行；脚本里的 IP / 端口是示例值，使用前按实际环境改。
