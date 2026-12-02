@@ -112,20 +112,20 @@
       <div class="m-foot">准入线，不是实测值；跨池门限 <span data-k="cross_pool_rtt_ms">—</span> ms</div>
     </article>
     <article class="metric">
-      <div class="m-label">跨机稳态吞吐 <span class="tag measured">跨主机实测</span></div>
-      <div class="m-value">8.02<small>tok/s</small></div>
-      <div class="m-foot">TinyLlama-1.1B · 2 机 3 进程 · SSH 隧道跨公网；不是 70B 成绩</div>
+      <div class="m-label">跨机稳态吞吐 <span class="tag measured">公网直连实测</span></div>
+      <div class="m-value">4.98<small>tok/s</small></div>
+      <div class="m-foot">TinyLlama · 3 跳 · 2 轮去噪合成 5.87 · 全 CUDA 推演 7.39（非实测）</div>
     </article>
   </div>
 
   <div class="pending">
-    <div class="pending-title">α / β / γ：已有跨主机实测（α、β），γ 仍待测</div>
+    <div class="pending-title">α / β / γ：两轮实测（SSH 隧道 + 公网直连）去噪回填，γ 仍待测</div>
     <div class="pending-grid">
-      <div><b>α</b> pooled 19.0 ms/hop <span class="tag measured">跨主机实测</span></div>
-      <div><b>β</b> CUDA 1.22–1.37 · CPU 7.15 ms/layer <span class="tag measured">跨主机实测</span></div>
+      <div><b>α</b> 104.7 ms/hop · 直连干净值 <span class="tag measured">实测</span></div>
+      <div><b>β</b> CUDA 1.22–1.37 · CPU 7.03 ms/layer <span class="tag measured">实测</span></div>
       <div><b>γ</b> prefill 每 token 净荷 ÷ 上行带宽 <span class="tag stale">待测</span></div>
     </div>
-    <p>以上来自 <strong>2 机 3 进程、TinyLlama-1.1B、SSH 隧道跨公网 RTT 124ms</strong> 的实测，不是 70B 同城池成绩，也不能当 M0 的 Go / No-Go 判据。CPU 层已成瓶颈（7.15 ms/layer，比 CUDA 慢 5.2×）。<a href="/DESIGN.html#m0链长延迟曲线2-周最高优先级">依据：DESIGN.md §10 M0 第 1 步</a></p>
+    <p>第二轮公网直连推翻了第一轮反解：hop1→hop2 net = 104.7ms ≈ ping 107.5ms（SSH 隧道版 36ms 被 CPU 计算淹没，结构性低估）。去噪合成 <strong>5.87 tok/s（CPU 尾）</strong>；全 CUDA 推演 7.39 tok/s<strong>是数字推演不是实测</strong>——三台云机均为纯 CPU。<strong>跨公网 3 跳回判 Go</strong>，但仍非 70B 同城池成绩。依据：<a href="/DESIGN.html#m0链长延迟曲线2-周最高优先级">DESIGN.md §10 两轮对比</a></p>
   </div>
 </section>
 
@@ -212,7 +212,7 @@
   </div>
 
   <div class="milestones">
-    <div class="ms"><div class="ms-row"><b>M0 · 链长–延迟曲线</b><span class="tag active">进行中</span></div><div class="bar"><i style="width:55%"></i></div><p>跨主机 2 机 3 进程链跑通，α / β 已实测（跨公网 SSH 隧道场景）；γ 待测，70B 档位未复测。</p></div>
+    <div class="ms"><div class="ms-row"><b>M0 · 链长–延迟曲线</b><span class="tag active">进行中</span></div><div class="bar"><i style="width:70%"></i></div><p>公网直连实测完成（两轮对比 + 去噪），跨公网 3 跳回判 Go；γ 待测，70B 档位未复测，全 CUDA 链需 GPU 实例。</p></div>
     <div class="ms"><div class="ms-row"><b>M1 · 10 节点单池</b><span class="tag stale">未开始</span></div><div class="bar"><i style="width:0%"></i></div><p>1 条 8 段主链 + 2 个冗余副本；目标单序列 ≥ 2.9 tok/s，注入故障 100 次成功率 ≥ 99%。</p></div>
     <div class="ms"><div class="ms-row"><b>M2 · 100 节点 + 穿透 + 信誉</b><span class="tag stale">未开始</span></div><div class="bar"><i style="width:0%"></i></div><p>有 IPv6 直连率 ≥ 90%，纯 IPv4 ≥ 70%；TURN 路径代码完全移除。</p></div>
     <div class="ms"><div class="ms-row"><b>M3 · 对外发布</b><span class="tag no">暂缓</span></div><div class="bar"><i style="width:0%"></i></div><p>成本模型为负、隐私缺陷未解决；M0–M2 拿到实测数据前不做任何对外承诺。</p></div>

@@ -35,18 +35,19 @@
 | 已注册节点 | 3（可路由 1） | 实测快照，跨主机注册验证 |
 | 已跟踪链 | 0 | 实测快照，链未组建 |
 | 池内 RTT 门限 | 15 ms | 配置值，非实测 |
-| 跨机稳态吞吐 | 8.02 tok/s | TinyLlama-1.1B / 2 机 3 进程 / SSH 隧道，非 70B |
+| 跨机稳态吞吐 | **4.98 tok/s（公网直连）** | TinyLlama / 3 跳 / 2 轮去噪，非 70B |
 
-**跨主机实测 α / β 已产出**（[DESIGN.md §10 M0 第 1 步](docs/p2p-llm/DESIGN.md)，2026-12-03）：
+**跨主机两轮实测 α / β 已去噪回填**（[DESIGN.md §10](docs/p2p-llm/DESIGN.md)，2026-12-03）：
 
-| 参数 | 跨主机实测 | 5.7 loopback 基线 |
-|---|---|---|
-| α pooled | 19.0 ms/hop | 1.83 ms/hop (δ) |
-| β CUDA | 1.22–1.37 ms/layer | 1.694 ms/layer |
-| β CPU fp16 | 7.15 ms/layer | — |
-| 跨公网 RTT | 123.96 ms median（p90 170.78） | 同机 loopback |
+| 参数 | SSH 隧道（第一轮） | 公网直连（第二轮，ground truth） | 去噪取值 |
+|---|---|---|---|
+| hop1→hop2 net | 36.19 ms（被 CPU fwd 淹没） | **104.69 ms** ≈ ping 107.48 | 104.69 |
+| α pooled | 19.0 ms/hop | 104.7 ms/hop | 直连干净值 |
+| β CUDA | 1.22–1.37 ms/layer | 1.47–1.99（GPU 抢带宽噪声） | 1.22–1.37 |
+| β CPU fp16 | 7.15 ms/layer | 7.03 ms/layer | 7.03 |
+| 稳态 tok/s | 8.02 | 4.98 | 合成 **5.87**（CPU 尾） |
 
-场景是**苏州家宽 → 腾讯云轻量、跨运营商、SSH `-L` 隧道**，RTT 124 ms 远高于 M0 规划的同城 20–40 ms；CPU 分片成了绝对瓶颈（7.15 ms/layer，比 CUDA 慢 5.2×）。**γ（prefill 带宽系数）跨主机场景仍待测**，且本组数据不可外推到 70B 或用作 M0 的 Go / No-Go 判据。
+两轮对比的关键发现：**SSH 隧道会结构性低估真实 RTT**（hop1→hop2 反解 36ms 被下游 CPU 计算 43ms 淹没），公网直连才是 ground truth。去噪合成 5.87 tok/s；"全 CUDA 合成 7.39 tok/s"是数字推演不是实测——三台云机均为纯 CPU。**跨公网 3 跳回判 Go**，γ（prefill 带宽系数）仍待测，且本组数据不可外推到 70B。
 
 **loopback 下界**（单机三进程，TinyLlama-1.1B，**RTX 3060 / fp16**，来自 [M0 实测记录](m0-pipeline/README.md)）：
 
