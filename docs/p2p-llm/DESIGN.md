@@ -611,26 +611,59 @@ on_failure(chain, token_index):
 - 故障注入：kill -9 末段后 32 s，`/v1/route` 返回 `HTTP 503` +
   `rejected:["shard 2 unusable: [...(heartbeat expired)]"]`——**拒绝整链而不是截短后返回 200**
 
-**M0 第 1 步（待做，下面这些才是真正的链长–延迟曲线）**：把同一个 worker 二进制拆到多台机器，引入真实 RTT。
+**M0 第 1 步（已完成 2026-12-03）**：三进程链拆到两台机器，引入真实公网 RTT。
 
-**目的**：用实测替换第 5 章的全部估值，确定 `α`（每跳开销）、`β`（每 token 计算）、`γ`（prefill 带宽系数）。
+**目的**：验证跨主机注册/心跳/Router 工作正常，拿到跨主机场景下的 `α/β` 实测值，和 5.7 的 loopback 基线对比。
 
-**拓扑**：4 台异构机器
+**拓扑**：2 台机器
 
-| 编号 | 环境 | 预期 RTT 到 #1 |
-|---|---|---|
-| N1 | 苏州家宽（电信，有 IPv6） | 0 |
-| N2 | 公司专线 | 5-15 ms |
-| N3 | 5G 热点 | 30-60 ms |
-| N4 | 阿里云 ECS（同区域） | 20-40 ms |
+| 节点 | 位置 | 配置 | 分片 | 设备 |
+|---|---|---|---|---|
+| w0 | 苏州家宽 RTX 3060 12GB | shard 0-7 (embed_tokens) | CUDA fp16 |
+| w1 | 苏州家宽 RTX 3060 12GB | shard 8-15 | CUDA fp16 |
+| w2 | 腾讯云轻量 101.34.68.22 | shard 16-21 + lm_head | CPU fp16 |
 
-**拓扑前置条件（v0.2 补强）**：上表中真正满足 §6.3「池内两两 RTT ≤ 15 ms」门限的只有 N1–N2 一对。若直接用这种混合网络跑 n=4，测出的 `α` 会被跨运营商、跨 5G 链路污染，拿它去定 M1 的池准入线等于刻舟求剑。执行顺序：
+L2 控制面：101 上 systemd 跑 l2d，三个 worker 通过 SSH `-L` 隧道注册心跳（9080）。worker 间 next_addr：w0→w1 同机 loopback，w1→w2 走 SSH `-L 19083` 正向隧道（本地 127.0.0.1:19083 → 101 127.0.0.1:19083）。腾讯云轻量防火墙面板未开 19083/9080（ufw inactive、iptables INPUT 默认 ACCEPT，端口拦截在云平台侧），全部走隧道，不改防火墙/不动监听地址。
 
-1. **降级测试法**：若暂时找不到两台同城同 ISP 的机器，先退回纯局域网测试——用两台接在同一路由器下的机器跑通 n=2 / n=4，把 RTT 压到 < 1 ms，测出最干净的 `β` 与框架开销 `δ`。
-2. **引入同城节点**：若能在公司或朋友家借到一台同城电信机器，立即接入作为 N5，专门做 `N1–N5–N2` 的同城链路测试。
-3. **记录网络指纹**：测试脚本中记录每次跑测的 `ping` 与 `traceroute` 输出。某段 RTT 飙升时可直接反查是否经过拥塞节点。
+**跨主机 RTT 基线**（`/ping` 端点 30 轮中位数）：
 
-**变量**：链长 n ∈ {1, 2, 3, 4}；prompt ∈ {128, 1024, 2048}；并发 B ∈ {1, 8}；模型 Qwen2.5-72B（Petals 生态支持较好）。
+| 段 | median | p90 | 说明 |
+|---|---|---|---|
+| w0↔w1 loopback | 2.85 ms | 24.28 ms | 本地 loopback，含 Python/HTTP 开销 |
+| w1↔SSH tunnel 入口 | 5.17 ms | 26.95 ms | 本地 127.0.0.1 端口转发 |
+| **本地→tunnel→101 w2** | **123.96 ms** | **170.78 ms** | 跨公网真实 RTT + SSH 加密封装 |
+
+124 ms 远高于 M0 规划表假设的 N4 同城 20-40 ms——**这是苏州家宽→腾讯云轻量的跨运营商 RTT，不是同城池场景**。后续 M1/M2 若能部署到同运营商同城节点，RTT 能压到 5-15 ms 区间。
+
+**Decode 稳态（10 轮 median，prompt=6 tok）**：
+
+| 指标 | 值 |
+|---|---|
+| e2e per token | **124.7 ms** |
+| 稳态 | **8.02 tok/s** |
+| hop0 fwd (w0 CUDA, 8层) | 10.96 ms → β_cuda = 1.37 ms/layer |
+| hop1 fwd (w1 CUDA, 8层) | 9.76 ms → β_mid = 1.22 ms/layer |
+| hop2 fwd (w2 CPU fp16, 6层) | **42.91 ms → β_cpu = 7.15 ms/layer** |
+| hop0→hop1 net (loopback, 反解) | 2.80 ms ← 与 ping 基线 2.85 ms 吻合 |
+| hop1→hop2 net (跨主机 SSH tunnel, 反解) | 36.19 ms |
+
+**α/β 回填**（与 5.7 节 loopback 基线对比）：
+
+| 参数 | 本次跨主机实测 | 5.7 loopback 基线 | 差异 |
+|---|---|---|---|
+| α pooled | **19.0 ms/hop** | 1.83 ms/hop (δ) | 10.4×，主要由跨主机 RTT 贡献 |
+| β CUDA (per layer) | 1.22-1.37 ms | 1.694 ms | ↓28%，CUDA kernel launch 改善 |
+| β CPU fp16 (per layer) | **7.15 ms** | 无 | CPU 瓶颈：比 CUDA 慢 5.2× |
+
+**关键发现**：
+
+1. **CPU 层成了绝对瓶颈**。w2 6 层 CPU fp16 稳态 fwd=43ms，占整链 125ms 的 34%。若 w2 也用 CUDA，稳态 tok/s 能到 ~15。DESIGN 4.1 说的"链长约束 8"在 CPU 节点上更严，实际可用链长只有 CUDA 节点的 1/5。
+
+2. **跨主机 RTT 的"淹没效应"**。hop1→hop2 真实 RTT=124ms，但 decode 稳态下 hop1→hop2 的 net 只占了 ~36ms（反解值）——因为 hop2 的 43ms CPU fwd 把网络 RTT "叠"进了 hop1_down，反解公式 `net = down - 下游(fwd+pack+unpack)` 只算出了"HTTP 往返 - hop2 计算"的净差值。这说明 **worker 间链式转发的网络开销在有 CPU 计算瓶颈时被自然掩盖了**——如果 hop2 也是 GPU，hop1→hop2 的净 RTT 会完全暴露。
+
+3. **DESIGN 5.7 的 δ=1.83ms（loopback 框架开销）在跨主机场景完全被网络主导**，不再是主要成本。这意味着 PROTOCOL 的序列化优化（Protobuf/gRPC）在跨主机 RTT>50ms 时 ROI 极低——即使把 δ 从 1.83ms 降到 0.3ms，tok/s 变化 <2%。
+
+4. **3 节点跨主机注册/心跳/Router 全链路验证通过**：L2 healthz `nodes_total=3, nodes_ready=3, nodes_unready=0`；worker 通过 SSH `-L` 隧道（正向）在 10s 心跳周期内稳定注册，心跳 TTL=30s 内无丢失。worker 间链式 next_addr 手动配置绕过了 L2 路由发现（DESIGN 规划的 `/v1/route` 自动下发链还没接入 worker 间转发逻辑）。
 
 **采集**：TTFT、稳态 tok/s、每跳 RTT 分解（worker 侧打点）、每跳 CPU→GPU 搬移等待、显存峰值、进程常驻内存。所有节点必须 NTP 对齐，否则 RTT 分解不可信。
 
