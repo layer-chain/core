@@ -1,0 +1,111 @@
+name: Benchmark Report
+description: 提交 benchmark 数据更新（M0/M1/M2 里程碑必填）
+title: "[Benchmark] <milestone> <场景> 数据回填"
+labels: ["benchmark", "milestone-pending"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 基本信息
+
+        **里程碑**: M0 / M0.1 / M1 / M2 / M3（选一个）
+
+        **时间**: YYYY-MM-DD HH:MM
+
+        **拓扑**:
+        - 节点数：n = ___
+        - 硬件列表：___
+        - 跨主机路径（hop N → hop N+1）：___
+        - 模型：___
+        - 协议/序列化：JSON+HTTP / Protobuf / 其他
+
+  - type: textarea
+    attributes:
+      label: 原始数据（来自 bench_cross.py / bench_pub.py 输出）
+      description: 直接粘贴脚本的 stdout，保留两路径对比的完整输出
+      placeholder: |
+        === SSH tunnel ===
+        ...
+        === 公网直连 ===
+        ...
+  - validations:
+      - required: true
+
+  - type: textarea
+    attributes:
+      label: 反解 RTT（hop N → hop N+1，单位 ms）
+      description: 每段 hop 的差分反解 RTT，SSH 隧道 vs 公网直连 两路径都要
+      placeholder: |
+        hop0→hop1 loopback: SSH __ vs 直连 __
+        hop1→hop2 跨主机  : SSH __ vs 直连 __
+        hop2→hop3 跨主机  : SSH __ vs 直连 __
+  - validations:
+      - required: true
+
+  - type: textarea
+    attributes:
+      label: per-hop fwd 时间（单位 ms）
+      description: 每 hop 的 fwd 段中位数 / p90 / min
+      placeholder: |
+        hop0 fwd ___ (layers __, CUDA/CPU, dtype __)
+        hop1 fwd ___
+        hop2 fwd ___
+  - validations:
+      - required: true
+
+  - type: textarea
+    attributes:
+      label: 关键系数（从数据拟合）
+      placeholder: |
+        α (ms/hop, SSH vs 直连)
+        β (ms/layer, CUDA/CPU 分别)
+        γ (prefill 带宽系数, bytes/token per hop)
+        T_token (理论值 vs 实测值)
+  - validations:
+      - required: true
+
+  - type: textarea
+    attributes:
+      label: 观察到的异常/可能原因
+      description: 例如"36ms 假象 hop1→hop2 net 被 hop2 CPU fwd 淹没"、"第二轮 hop0 fwd 从 11ms 涨到 16ms 疑似 GPU 抢带宽"
+      placeholder: |
+        - 异常 1：
+        - 可能根因：
+  - validations:
+      - required: true
+
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Go/No-Go 判定
+      description: 按 DESIGN.md 第 10 节 Go/No-Go 判据勾选
+      options:
+        - label: Go — 稳态 tok/s 满足 §10 门槛，继续下一个里程碑
+        - label: 条件 Go — 有一项不满足但可接受风险，需附修正条件
+        - label: No-Go — 稳态 tok/s 低于 §10 门槛，暂停本里程碑
+        - label: 数据冲突 — 两路径差值 ≥ 30%，需复跑一次验证
+    validations:
+      - required: true
+
+  - type: textarea
+    attributes:
+      label: DESIGN.md 回填位置（精确到节号）
+      description: 提交前必须把本 issue 的结论回填到 DESIGN.md 对应章节
+      placeholder: |
+        §5.7 loopback 基线: β_cuda 更新为 __ ms/layer
+        §10 M0 第 1 步: 两路径对比表
+        §12 Go/No-Go: 本里程碑新增一行判据
+  - validations:
+      - required: true
+
+  - type: checkboxes
+    attributes:
+      label: 提交前自检
+      options:
+        - label: [ ] bench_cross.py 和 bench_pub.py 两路径对比数据都已采集
+        - label: [ ] site/stats.json 的 m0_bench 字段已同步更新（或本里程碑对应字段）
+        - label: [ ] DESIGN.md 对应节号已回填
+        - label: [ ] 跨主机 RTT 数据基于公网直连（非 SSH 隧道）
+        - label: [ ] 异常数据有明确根因推测，不是"测不准"的借口
+        - label: [ ] 已附脚本 stdout 原始输出，不是手写摘要
